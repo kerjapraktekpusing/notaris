@@ -51,15 +51,15 @@ enum DeedStage: string
     {
         return match ($this) {
             self::BIODATA_KLIEN => 'Data diri & perusahaan klien diterima dan dicatat.',
-            self::PEMBAYARAN_DP => 'Pembayaran uang muka 50% beserta bukti transfer (diverifikasi Notaris).',
-            self::VERIFIKASI_DOKUMEN => 'Pemeriksaan kelengkapan oleh Staf dan keabsahan oleh Notaris.',
-            self::PENGERJAAN_AKTA => 'Penyusunan draf akta, revisi, dan persetujuan draf oleh Notaris.',
+            self::PEMBAYARAN_DP => 'Pembayaran uang muka 50% beserta bukti transfer (dicatat Staf, diaudit di Tahap 4).',
+            self::VERIFIKASI_DOKUMEN => 'Pemeriksaan kelengkapan dokumen persyaratan oleh Staf.',
+            self::PENGERJAAN_AKTA => 'Penyusunan draf akta & Verifikasi I Notaris (dokumen, DP, dan draf).',
             self::PENANDATANGANAN_MINUTA => 'Pembacaan & penandatanganan minuta akta oleh para pihak dan Notaris.',
             self::PENERBITAN_AKTA_SK_AHU => 'Penerbitan salinan akta & pengurusan SK Kemenkumham (AHU).',
             self::PEMILIK_MANFAAT => 'Pelaporan data Pemilik Manfaat (Beneficial Ownership) perseroan.',
             self::TBNRI => 'Pengurusan Tambahan Berita Negara Republik Indonesia.',
             self::OSS_NIB => 'Pengurusan Nomor Induk Berusaha (NIB) & perizinan di OSS.',
-            self::PELUNASAN_BIAYA => 'Pelunasan sisa biaya (verifikasi Notaris) & serah terima dokumen.',
+            self::PELUNASAN_BIAYA => 'Pelunasan sisa biaya, serah terima dokumen & Verifikasi II (Final) Notaris.',
         };
     }
 
@@ -76,7 +76,7 @@ enum DeedStage: string
     public function requiresNotarisApproval(): bool
     {
         return in_array($this, [
-            self::PENANDATANGANAN_MINUTA,
+            self::PENGERJAAN_AKTA,
             self::PELUNASAN_BIAYA,
         ], true);
     }

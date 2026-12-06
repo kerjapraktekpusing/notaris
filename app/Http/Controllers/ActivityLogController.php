@@ -4,16 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
 use App\Support\DatabaseSearch;
+use App\Support\ListQuery;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class ActivityLogController extends Controller
 {
-    public const STEP = 15;
-
-    public const MAX_LIMIT = 150;
-
     public function index(Request $request): Response
     {
         $search = trim((string) $request->query('search', ''));
@@ -21,11 +18,10 @@ class ActivityLogController extends Controller
         if (! in_array($role, ['semua', 'notaris', 'staf'], true)) {
             $role = 'semua';
         }
+        $dateFilters = ListQuery::dateFilters($request);
+        $perPage = ListQuery::perPage($request);
 
-        $requestedLimit = (int) $request->query('limit', self::STEP);
-        $limit = max(self::STEP, min($requestedLimit, self::MAX_LIMIT));
-
-        $rows = ActivityLog::query()
+        $logs = ActivityLog::query()
             ->select(['id', 'user_name', 'user_role', 'action', 'description', 'created_at'])
             ->when($role !== 'semua', fn ($q) => $q->where('user_role', $role))
             ->when($search !== '', function ($query) use ($search): void {
@@ -33,23 +29,21 @@ class ActivityLogController extends Controller
                     DatabaseSearch::orWhereLikeAny($q, ['action', 'description', 'user_name'], $search);
                 });
             })
+            ->when(ListQuery::hasDateFilter($dateFilters), function ($query) use ($dateFilters): void {
+                ListQuery::applyDateFilters($query, 'created_at', $dateFilters);
+            })
             ->orderByDesc('created_at')
             ->orderByDesc('id')
-            ->limit($limit + 1)
-            ->get();
-
-        $hasMore = $rows->count() > $limit;
-        $logs = $rows->take($limit)->values();
+            ->paginate($perPage)
+            ->withQueryString();
 
         return Inertia::render('activity-logs/index', [
             'logs' => $logs,
-            'limit' => $limit,
-            'step' => self::STEP,
-            'maxLimit' => self::MAX_LIMIT,
-            'hasMore' => $hasMore,
             'filters' => [
                 'search' => $search,
                 'role' => $role,
+                ...$dateFilters,
+                'per_page' => $perPage,
             ],
         ]);
     }

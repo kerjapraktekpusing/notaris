@@ -2,6 +2,10 @@ import { Head, router, useForm, usePage } from '@inertiajs/react';
 import { Download, Eye, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmNoteDialog } from '@/components/notaris/confirm-note-dialog';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { SearchInput } from '@/components/notaris/search-input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,10 +40,10 @@ export default function DocumentsIndex({
     cases,
     filters,
 }: {
-    documents: DocumentItem[];
+    documents: PaginatedData<DocumentItem>;
     clients: { id: number; label: string }[];
     cases: { id: number; client_id: number; label: string }[];
-    filters: { search: string; kategori: string };
+    filters: { search: string; kategori: string; per_page?: number };
 }) {
     const { auth, notarisConfig } = usePage<{
         auth: Auth;
@@ -47,8 +51,10 @@ export default function DocumentsIndex({
     }>().props;
     const isNotaris = auth?.user?.is_notaris ?? false;
 
+    const documentList = documents.data;
     const [search, setSearch] = useState(filters.search ?? '');
     const [kategori, setKategori] = useState(filters.kategori ?? 'semua');
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
     const [modalOpen, setModalOpen] = useState(false);
     const [editingDoc, setEditingDoc] = useState<DocumentItem | null>(null);
     const [previewDoc, setPreviewDoc] = useState<DocumentItem | null>(null);
@@ -78,17 +84,29 @@ export default function DocumentsIndex({
         file: null,
     });
 
-    const applyFilter = (nextSearch: string, nextKat: string) => {
-        const params: Record<string, string> = {};
+    const applyFilter = (
+        nextSearch: string,
+        nextKat: string,
+        nextPerPage = perPage,
+        nextPage = 1,
+    ) => {
+        const params: Record<string, string | number> = {};
         if (nextSearch) params.search = nextSearch;
         if (nextKat !== 'semua') params.kategori = nextKat;
+        if (nextPerPage !== 25) params.per_page = nextPerPage;
+        if (nextPage > 1) params.page = nextPage;
         router.get(documentsRoute.index().url, params, {
             preserveState: true,
+            preserveScroll: true,
             replace: true,
         });
     };
 
-    const debouncedApplyFilter = useDebouncedCallback(applyFilter, 300);
+    const debouncedApplyFilter = useDebouncedCallback(
+        (nextSearch: string, nextKat: string) =>
+            applyFilter(nextSearch, nextKat, perPage, 1),
+        300,
+    );
 
     const openCreate = () => {
         setEditingDoc(null);
@@ -172,7 +190,7 @@ export default function DocumentsIndex({
     const handleExport = () => {
         exportCsv(
             'daftar-dokumen',
-            documents.map((d) => ({
+            documentList.map((d) => ({
                 Nama: d.nama,
                 Kategori: d.kategori,
                 Nomor: d.nomor_dokumen ?? '',
@@ -213,7 +231,7 @@ export default function DocumentsIndex({
                                 variant="outline"
                                 size="sm"
                                 onClick={handleExport}
-                                disabled={documents.length === 0}
+                                disabled={documentList.length === 0}
                             >
                                 <Download className="mr-1.5 size-4" /> Ekspor
                                 CSV
@@ -275,18 +293,18 @@ export default function DocumentsIndex({
                         variant="secondary"
                         className="border border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                     >
-                        {documents.length} dokumen
+                        {documents.total} dokumen
                     </Badge>
                 </div>
 
                 <div className="overflow-hidden rounded-2xl border border-amber-500/20 bg-card shadow-xs">
-                    {documents.length === 0 ? (
+                    {documentList.length === 0 ? (
                         <div className="py-12 text-center text-sm text-muted-foreground">
                             Belum ada dokumen tersimpan.
                         </div>
                     ) : (
                         <div className="divide-y divide-border/70">
-                            {documents.map((d) => (
+                            {documentList.map((d) => (
                                 <div
                                     key={d.id}
                                     className="flex flex-wrap items-center gap-3 p-4 transition-colors hover:bg-amber-500/5"
@@ -342,7 +360,22 @@ export default function DocumentsIndex({
                                         <Button
                                             size="sm"
                                             variant="outline"
-                                            onClick={() => setPreviewDoc(d)}
+                                            onClick={() => {
+                                                if (
+                                                    d.mime_type ===
+                                                    'application/pdf'
+                                                ) {
+                                                    window.open(
+                                                        documentsRoute.download(
+                                                            d.id,
+                                                        ).url,
+                                                        '_blank',
+                                                        'noopener,noreferrer',
+                                                    );
+                                                    return;
+                                                }
+                                                setPreviewDoc(d);
+                                            }}
                                             title="Pratinjau dokumen"
                                             aria-label={`Pratinjau dokumen ${d.nama}`}
                                         >
@@ -384,12 +417,28 @@ export default function DocumentsIndex({
                             ))}
                         </div>
                     )}
+                    {documentList.length > 0 && (
+                        <div className="border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
+                            <PaginationBar
+                                data={documents}
+                                perPage={perPage}
+                                onPageChange={(page) =>
+                                    applyFilter(search, kategori, perPage, page)
+                                }
+                                onPerPageChange={(nextPerPage) => {
+                                    setPerPage(nextPerPage);
+                                    applyFilter(search, kategori, nextPerPage, 1);
+                                }}
+                                itemLabel="dokumen"
+                            />
+                        </div>
+                    )}
                 </div>
             </div>
 
             {/* Modal Tambah / Edit Dokumen */}
             <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-                <DialogContent className="sm:max-w-lg">
+                <DialogContent className="w-[95vw] sm:max-w-4xl">
                     <DialogHeader>
                         <DialogTitle>
                             {editingDoc ? 'Edit Dokumen' : 'Tambah Dokumen'}
@@ -573,7 +622,7 @@ export default function DocumentsIndex({
                 open={previewDoc !== null}
                 onOpenChange={(open) => !open && setPreviewDoc(null)}
             >
-                <DialogContent className="sm:max-w-lg">
+                <DialogContent className="w-[95vw] sm:max-w-4xl">
                     <DialogHeader>
                         <DialogTitle>Pratinjau Dokumen</DialogTitle>
                     </DialogHeader>

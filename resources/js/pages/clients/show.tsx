@@ -355,9 +355,22 @@ export default function ClientsShow({ client }: ClientShowProps) {
                                                 <Button
                                                     size="sm"
                                                     variant="outline"
-                                                    onClick={() =>
-                                                        setPreviewDoc(doc)
-                                                    }
+                                                    onClick={() => {
+                                                        if (
+                                                            doc.mime_type ===
+                                                            'application/pdf'
+                                                        ) {
+                                                            window.open(
+                                                                documentsRoute.download(
+                                                                    doc.id,
+                                                                ).url,
+                                                                '_blank',
+                                                                'noopener,noreferrer',
+                                                            );
+                                                            return;
+                                                        }
+                                                        setPreviewDoc(doc);
+                                                    }}
                                                 >
                                                     <Eye className="mr-1 size-3.5" />{' '}
                                                     Lihat
@@ -398,7 +411,7 @@ export default function ClientsShow({ client }: ClientShowProps) {
                 open={previewDoc !== null}
                 onOpenChange={(open) => !open && setPreviewDoc(null)}
             >
-                <DialogContent className="sm:max-w-2xl">
+                <DialogContent className="w-[95vw] sm:max-w-4xl">
                     <DialogHeader>
                         <DialogTitle>{previewDoc?.nama}</DialogTitle>
                     </DialogHeader>

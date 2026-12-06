@@ -9,6 +9,7 @@ use App\Models\Document;
 use App\Services\ActivityLogService;
 use App\Services\FileStorageService;
 use App\Support\DatabaseSearch;
+use App\Support\ListQuery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -26,8 +27,47 @@ class ArchiveController extends Controller
     public function index(Request $request): Response
     {
         $search = trim((string) $request->query('search', ''));
+        $dateFilters = ListQuery::dateFilters($request);
+        $perPage = ListQuery::perPage($request);
 
-        $clients = Client::query()
+        $baseQuery = Client::query()
+            ->when($search !== '', function ($query) use ($search) {
+                $query->where(function ($q) use ($search) {
+                    DatabaseSearch::orWhereLikeAny($q, ['kode', 'nama'], $search)
+                        ->orWhereHas('company', fn ($cq) => DatabaseSearch::whereLike($cq, 'nama', $search));
+                });
+            })
+            ->when(ListQuery::hasDateFilter($dateFilters), function ($query) use ($dateFilters) {
+                $query->where(function ($q) use ($dateFilters) {
+                    $q->whereHas('deedCases', function ($cq) use ($dateFilters) {
+                        $cq->where(function ($sub) use ($dateFilters) {
+                            ListQuery::applyDateFilters($sub, 'completed_at', $dateFilters);
+                        })->orWhere(function ($sub) use ($dateFilters) {
+                            ListQuery::applyDateFilters($sub, 'created_at', $dateFilters);
+                        });
+                    })->orWhereHas('documents', function ($dq) use ($dateFilters) {
+                        ListQuery::applyDateFilters($dq, 'created_at', $dateFilters);
+                    });
+                });
+            });
+
+        $matchingClientIds = (clone $baseQuery)->pluck('id');
+        $summary = [
+            'total_folders' => $matchingClientIds->count(),
+            'completed_cases' => DeedCase::query()
+                ->whereIn('client_id', $matchingClientIds)
+                ->where('is_completed', true)
+                ->count(),
+            'total_docs' => Document::query()
+                ->whereIn('client_id', $matchingClientIds)
+                ->count(),
+            'bast_count' => Document::query()
+                ->whereIn('client_id', $matchingClientIds)
+                ->where('kategori', self::BAST_CATEGORY)
+                ->count(),
+        ];
+
+        $clients = (clone $baseQuery)
             ->select(['id', 'kode', 'jenis', 'nama', 'nik', 'telepon', 'email'])
             ->with([
                 'company:id,client_id,nama',
@@ -64,15 +104,10 @@ class ArchiveController extends Controller
                     'created_at',
                 ])->latest(),
             ])
-            ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($q) use ($search) {
-                    DatabaseSearch::orWhereLikeAny($q, ['kode', 'nama'], $search)
-                        ->orWhereHas('company', fn ($cq) => DatabaseSearch::whereLike($cq, 'nama', $search));
-                });
-            })
-            ->orderBy('nama')
-            ->get()
-            ->map(fn (Client $client) => [
+            ->latest()
+            ->paginate($perPage)
+            ->withQueryString()
+            ->through(fn (Client $client) => [
                 'id' => $client->id,
                 'kode' => $client->kode,
                 'jenis' => $client->jenis,
@@ -108,7 +143,12 @@ class ArchiveController extends Controller
 
         return Inertia::render('archives/index', [
             'folders' => $clients,
-            'filters' => ['search' => $search],
+            'summary' => $summary,
+            'filters' => [
+                'search' => $search,
+                ...$dateFilters,
+                'per_page' => $perPage,
+            ],
         ]);
     }
 

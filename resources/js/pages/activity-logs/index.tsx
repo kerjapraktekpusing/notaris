@@ -1,13 +1,18 @@
 import { Head, router } from '@inertiajs/react';
 import {
-    ChevronDown,
     Clock,
     Download,
     History,
-    LoaderCircle,
-    RotateCcw,
 } from 'lucide-react';
 import { useState } from 'react';
+import {
+    DateFilterBar,
+    type DateFilterValues,
+} from '@/components/notaris/date-filter-bar';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { SearchInput } from '@/components/notaris/search-input';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,54 +27,54 @@ const breadcrumbs: BreadcrumbItem[] = [
 ];
 
 type Props = {
-    logs: ActivityLogItem[];
-    limit?: number;
-    step?: number;
-    maxLimit?: number;
-    hasMore?: boolean;
+    logs: PaginatedData<ActivityLogItem>;
     filters?: {
         search?: string;
         role?: string;
+        tanggal?: string;
+        bulan?: string;
+        tahun?: string;
+        per_page?: number;
     };
 };
 
 export default function ActivityLogsIndex({
     logs,
-    limit = 15,
-    step = 15,
-    maxLimit = 150,
-    hasMore = false,
     filters = {},
 }: Props) {
+    const logList = logs.data;
     const [search, setSearch] = useState(filters.search ?? '');
     const [role, setRole] = useState(filters.role ?? 'semua');
-    const [loadingMore, setLoadingMore] = useState(false);
+    const [tanggal, setTanggal] = useState(filters.tanggal ?? '');
+    const [bulan, setBulan] = useState(filters.bulan ?? '');
+    const [tahun, setTahun] = useState(filters.tahun ?? '');
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
 
     const visitLogs = (
         nextSearch: string,
         nextRole: string,
-        nextLimit: number,
-        isLoadMore = false,
+        nextDate: DateFilterValues,
+        nextPerPage: number,
+        nextPage = 1,
     ) => {
         const query: Record<string, string | number> = {};
         if (nextSearch.trim() !== '') query.search = nextSearch.trim();
         if (nextRole !== 'semua') query.role = nextRole;
-        if (nextLimit !== step) query.limit = nextLimit;
-
-        if (isLoadMore) setLoadingMore(true);
+        if (nextDate.tanggal) query.tanggal = nextDate.tanggal;
+        if (nextDate.bulan) query.bulan = nextDate.bulan;
+        if (nextDate.tahun) query.tahun = nextDate.tahun;
+        if (nextPerPage !== 25) query.per_page = nextPerPage;
+        if (nextPage > 1) query.page = nextPage;
 
         router.get(activityLogs.index().url, query, {
             preserveState: true,
             preserveScroll: true,
-            replace: !isLoadMore,
-            onFinish: () => {
-                if (isLoadMore) setLoadingMore(false);
-            },
+            replace: true,
         });
     };
 
     const debouncedSearch = useDebouncedCallback((val: string) => {
-        visitLogs(val, role, step);
+        visitLogs(val, role, { tanggal, bulan, tahun }, perPage, 1);
     }, 300);
 
     const handleSearchChange = (val: string) => {
@@ -79,22 +84,38 @@ export default function ActivityLogsIndex({
 
     const handleRoleChange = (nextRole: string) => {
         setRole(nextRole);
-        visitLogs(search, nextRole, step);
+        visitLogs(search, nextRole, { tanggal, bulan, tahun }, perPage, 1);
     };
 
-    const handleShowMore = () => {
-        const nextLimit = Math.min(limit + step, maxLimit);
-        visitLogs(search, role, nextLimit, true);
+    const handleDateChange = (next: DateFilterValues) => {
+        setTanggal(next.tanggal);
+        setBulan(next.bulan);
+        setTahun(next.tahun);
+        visitLogs(search, role, next, perPage, 1);
     };
 
-    const handleCollapse = () => {
-        visitLogs(search, role, step, true);
+    const handleResetFilters = () => {
+        setSearch('');
+        setRole('semua');
+        setTanggal('');
+        setBulan('');
+        setTahun('');
+        visitLogs('', 'semua', { tanggal: '', bulan: '', tahun: '' }, perPage, 1);
+    };
+
+    const handlePageChange = (page: number) => {
+        visitLogs(search, role, { tanggal, bulan, tahun }, perPage, page);
+    };
+
+    const handlePerPageChange = (nextPerPage: number) => {
+        setPerPage(nextPerPage);
+        visitLogs(search, role, { tanggal, bulan, tahun }, nextPerPage, 1);
     };
 
     const handleExport = () => {
         exportCsv(
             'log-aktivitas',
-            logs.map((l) => ({
+            logList.map((l) => ({
                 Waktu: l.created_at,
                 Aktivitas: l.action,
                 Detail: l.description ?? '',
@@ -109,9 +130,6 @@ export default function ActivityLogsIndex({
         { key: 'notaris', label: 'Notaris' },
         { key: 'staf', label: 'Admin / Staf' },
     ];
-
-    const canLoadMore = hasMore && limit < maxLimit;
-    const nextBatchSize = Math.min(step, maxLimit - limit);
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
@@ -142,47 +160,69 @@ export default function ActivityLogsIndex({
                             variant="outline"
                             size="sm"
                             onClick={handleExport}
-                            disabled={logs.length === 0}
+                            disabled={logList.length === 0}
                         >
                             <Download className="mr-1.5 size-4" /> Ekspor CSV
                         </Button>
                     </div>
                 </div>
 
-                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        {roleOptions.map((opt) => (
-                            <Button
-                                key={opt.key}
-                                type="button"
-                                size="sm"
-                                variant={role === opt.key ? 'default' : 'ghost'}
-                                onClick={() => handleRoleChange(opt.key)}
+                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3.5 shadow-xs">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {roleOptions.map((opt) => (
+                                <Button
+                                    key={opt.key}
+                                    type="button"
+                                    size="sm"
+                                    variant={role === opt.key ? 'default' : 'ghost'}
+                                    onClick={() => handleRoleChange(opt.key)}
+                                >
+                                    {opt.label}
+                                </Button>
+                            ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <SearchInput
+                                value={search}
+                                onChange={handleSearchChange}
+                                placeholder="Cari aktivitas, detail, atau pelaku…"
+                                ariaLabel="Cari log aktivitas"
+                                className="flex-1 sm:w-64 lg:flex-none"
+                            />
+                            <Badge
+                                variant="secondary"
+                                className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
                             >
-                                {opt.label}
-                            </Button>
-                        ))}
+                                {logs.total} total
+                            </Badge>
+                        </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                        <SearchInput
-                            value={search}
-                            onChange={handleSearchChange}
-                            placeholder="Cari aktivitas, detail, atau pelaku…"
-                            ariaLabel="Cari log aktivitas"
-                            className="flex-1 sm:w-64 lg:flex-none"
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+                        <span className="text-xs font-medium text-muted-foreground">
+                            Periode:
+                        </span>
+                        <DateFilterBar
+                            tanggal={tanggal}
+                            bulan={bulan}
+                            tahun={tahun}
+                            onChange={handleDateChange}
+                            onReset={handleResetFilters}
+                            showReset={
+                                search !== '' ||
+                                role !== 'semua' ||
+                                tanggal !== '' ||
+                                bulan !== '' ||
+                                tahun !== ''
+                            }
                         />
-                        <Badge
-                            variant="secondary"
-                            className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
-                        >
-                            {logs.length} tampil
-                        </Badge>
                     </div>
                 </div>
 
                 <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-card shadow-sm">
-                    {logs.length === 0 ? (
+                    {logList.length === 0 ? (
                         <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-sm text-muted-foreground">
                             <span className="flex size-10 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
                                 <History className="size-5" />
@@ -197,7 +237,7 @@ export default function ActivityLogsIndex({
                         <>
                             {/* Tampilan mobile */}
                             <div className="divide-y divide-border/70 md:hidden">
-                                {logs.map((l) => {
+                                {logList.map((l) => {
                                     const isNotarisActor =
                                         l.user_role === 'notaris';
                                     return (
@@ -269,7 +309,7 @@ export default function ActivityLogsIndex({
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-border/70">
-                                        {logs.map((l) => {
+                                        {logList.map((l) => {
                                             const isNotarisActor =
                                                 l.user_role === 'notaris';
                                             return (
@@ -321,49 +361,14 @@ export default function ActivityLogsIndex({
                                 </table>
                             </div>
 
-                            {/* Footer kontrol paginasi bertahap */}
-                            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
-                                <p className="text-xs text-muted-foreground">
-                                    Menampilkan{' '}
-                                    <strong className="font-semibold text-foreground">
-                                        {logs.length}
-                                    </strong>{' '}
-                                    log aktivitas terbaru
-                                    {hasMore && limit >= maxLimit
-                                        ? ` (batas maksimum ${maxLimit} log per tampilan)`
-                                        : ''}
-                                    .
-                                </p>
-                                <div className="flex flex-wrap items-center gap-2">
-                                    {limit > step && (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="ghost"
-                                            disabled={loadingMore}
-                                            onClick={handleCollapse}
-                                        >
-                                            <RotateCcw className="mr-1.5 size-3.5" />
-                                            Ringkas ({step})
-                                        </Button>
-                                    )}
-                                    {canLoadMore && (
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="outline"
-                                            disabled={loadingMore}
-                                            onClick={handleShowMore}
-                                        >
-                                            {loadingMore ? (
-                                                <LoaderCircle className="mr-1.5 size-3.5 animate-spin" />
-                                            ) : (
-                                                <ChevronDown className="mr-1.5 size-3.5" />
-                                            )}
-                                            Tampilkan {nextBatchSize} Lagi
-                                        </Button>
-                                    )}
-                                </div>
+                            <div className="border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
+                                <PaginationBar
+                                    data={logs}
+                                    perPage={perPage}
+                                    onPageChange={handlePageChange}
+                                    onPerPageChange={handlePerPageChange}
+                                    itemLabel="log aktivitas"
+                                />
                             </div>
                         </>
                     )}

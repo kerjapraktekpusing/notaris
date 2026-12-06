@@ -26,17 +26,35 @@ class NotarisWorkflowTest extends TestCase
         $notaris = User::factory()->create(['role' => UserRole::NOTARIS]);
         $staf = User::factory()->create(['role' => UserRole::STAF]);
 
-        // 1. Staf creates client with completeness attachment -> automatically creates DeedCase in Monitoring Akta
+        // 1. Staf creates client with manual kode & required fields (optional fields omitted) -> automatically creates DeedCase in Monitoring Akta
         $this->actingAs($staf)
             ->post(route('clients.store'), [
+                'kode' => 'KL-0001',
                 'jenis' => 'perusahaan',
                 'nama' => 'Budi Santoso',
                 'nik' => '3673010101900001',
+                'tempat_lahir' => 'Jakarta',
+                'tanggal_lahir' => '1990-01-01',
+                'kewarganegaraan' => 'WNI',
+                'status_perkawinan' => 'Kawin',
+                'pekerjaan' => 'Wiraswasta',
+                'telepon' => '081234567890',
+                'alamat' => 'Jl. Merdeka No. 10',
+                'kelurahan' => 'Menteng',
+                'kecamatan' => 'Menteng',
+                'kota' => 'Jakarta Pusat',
+                'provinsi' => 'DKI Jakarta',
                 'jenis_akta' => 'Akta Pendirian PT',
                 'biaya' => 10000000,
                 'company' => [
                     'nama' => 'PT Maju Bersama',
                     'bentuk_badan' => 'PT (Perseroan Terbatas)',
+                    'jabatan' => 'Direktur',
+                    'bidang_usaha' => 'Perdagangan & Jasa',
+                    'direktur' => 'Budi Santoso',
+                    'alamat' => 'Jl. Sudirman No. 1',
+                    'kota' => 'Jakarta Selatan',
+                    'provinsi' => 'DKI Jakarta',
                 ],
                 'attachments' => [
                     [
@@ -47,6 +65,7 @@ class NotarisWorkflowTest extends TestCase
                     ],
                 ],
             ])
+            ->assertSessionHasNoErrors()
             ->assertRedirect();
 
         $client = Client::firstOrFail();
@@ -92,46 +111,46 @@ class NotarisWorkflowTest extends TestCase
             ->post(route('payments.confirm', $dp))
             ->assertForbidden();
 
-        // Staf CAN advance Stage 2 -> Stage 3 after submitting proof
+        // Staf CAN advance Stage 2 -> Stage 3 after submitting proof (without waiting for Notaris ACC)
         $this->actingAs($staf)
             ->post(route('cases.advance', $case))
             ->assertRedirect();
         $this->assertSame(DeedStage::VERIFIKASI_DOKUMEN, $case->fresh()->current_stage);
 
-        // Notaris ACCs payment -> lunas
-        $this->actingAs($notaris)
-            ->post(route('payments.confirm', $dp))
+        // Staf CAN advance Stage 3 -> Stage 4 (Pengerjaan Akta) directly when documents exist
+        $this->actingAs($staf)
+            ->post(route('cases.advance', $case))
+            ->assertSessionHasNoErrors()
             ->assertRedirect();
-        $this->assertSame(PaymentStatus::LUNAS, $dp->fresh()->status);
-
-        // Staf requests doc verification approval, Notaris ACCs -> auto-advances Stage 3 -> Stage 4
-        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasErrors('stage');
-        $this->actingAs($staf)->post(route('cases.request-doc-approval', $case))->assertSessionHasNoErrors()->assertRedirect();
-        $this->assertSame('pending_approval', $case->fresh()->doc_approval_status);
-        $this->actingAs($notaris)->post(route('cases.approve-doc', $case))->assertSessionHasNoErrors()->assertRedirect();
-        $this->assertSame('approved', $case->fresh()->doc_approval_status);
         $this->assertSame(DeedStage::PENGERJAAN_AKTA, $case->fresh()->current_stage);
 
-        // Stage 4 -> Stage 5 locked until Notaris approves draft
+        // Stage 4 -> Stage 5 locked until Notaris approves Verifikasi I (Draft + Docs + DP)
         $this->actingAs($staf)
             ->post(route('cases.advance', $case))
             ->assertSessionHasErrors('stage');
 
-        // Staf requests draft approval, Notaris approves -> auto-advances Stage 4 -> Stage 5
+        // Upload Draft Akta and request Verifikasi I
+        $this->actingAs($staf)->post(route('documents.store'), [
+            'client_id' => $client->id,
+            'deed_case_id' => $case->id,
+            'kategori' => 'Draft Akta',
+            'nama' => 'Draft Pendirian PT',
+            'file' => UploadedFile::fake()->create('draft.pdf', 500, 'application/pdf'),
+        ])->assertRedirect();
+
         $this->actingAs($staf)->post(route('cases.request-draft', $case))->assertSessionHasNoErrors()->assertRedirect();
         $this->assertSame(DraftStatus::PENDING_APPROVAL, $case->fresh()->draft_status);
 
+        // Notaris ACCs Verifikasi I -> approves Draft, Documents, and DP, and advances Stage 4 -> Stage 5
         $this->actingAs($notaris)->post(route('cases.approve-draft', $case))->assertSessionHasNoErrors()->assertRedirect();
         $this->assertSame(DraftStatus::APPROVED, $case->fresh()->draft_status);
+        $this->assertSame('approved', $case->fresh()->doc_approval_status);
+        $this->assertSame(PaymentStatus::LUNAS, $dp->fresh()->status);
         $this->assertSame(DeedStage::PENANDATANGANAN_MINUTA, $case->fresh()->current_stage);
 
-        // Stage 5 (Penandatanganan Minuta) can only be advanced by Notaris
+        // Stage 5 (Penandatanganan Minuta) can now be advanced by Staf once tanggal_ttd_minuta is filled
         $this->actingAs($staf)
-            ->post(route('cases.advance', $case))
-            ->assertSessionHasErrors('stage');
-
-        $this->actingAs($notaris)
-            ->post(route('cases.advance', $case))
+            ->post(route('cases.advance', $case), ['tanggal_ttd_minuta' => '2026-12-03'])
             ->assertSessionHasNoErrors()
             ->assertRedirect();
         $this->assertSame(DeedStage::PENERBITAN_AKTA_SK_AHU, $case->fresh()->current_stage);
@@ -299,5 +318,127 @@ class NotarisWorkflowTest extends TestCase
         $this->assertTrue($fresh->is_verified);
         $this->assertFalse($fresh->is_rejected);
         $this->assertSame($notaris->id, $fresh->verified_by);
+    }
+
+    public function test_two_stage_verification_opsi_1_workflow(): void
+    {
+        Storage::fake('local');
+
+        $notaris = User::factory()->create(['role' => UserRole::NOTARIS]);
+        $staf = User::factory()->create(['role' => UserRole::STAF]);
+
+        $client = Client::create([
+            'kode' => 'KL-0100',
+            'jenis' => 'perusahaan',
+            'nama' => 'Budi Santoso',
+            'status' => 'Aktif',
+        ]);
+
+        $case = DeedCase::create([
+            'nomor' => 'AKT-2026-0100',
+            'client_id' => $client->id,
+            'jenis_akta' => 'Akta Pendirian PT',
+            'is_badan_usaha' => true,
+            'biaya' => 10000000,
+            'current_stage' => DeedStage::BIODATA_KLIEN,
+            'draft_status' => DraftStatus::NONE,
+        ]);
+
+        // Stage 1 -> Stage 2
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertRedirect();
+        $this->assertSame(DeedStage::PEMBAYARAN_DP, $case->fresh()->current_stage);
+
+        // Stage 2 -> Stage 3 requires DP proof, then Staf can advance WITHOUT waiting for Notaris ACC
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasErrors('stage');
+
+        $this->actingAs($staf)->post(route('payments.store'), [
+            'deed_case_id' => $case->id,
+            'termin_ke' => 1,
+            'payment_type' => 'dp_50',
+            'jumlah' => 5000000,
+            'metode' => 'Transfer Bank',
+            'mark_as_paid' => true,
+            'bukti' => UploadedFile::fake()->image('dp.jpg', 400, 400)->size(500),
+        ])->assertRedirect();
+
+        $dp = Payment::where('deed_case_id', $case->id)->firstOrFail();
+        $this->assertSame(PaymentStatus::MENUNGGU, $dp->status);
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame(DeedStage::VERIFIKASI_DOKUMEN, $case->fresh()->current_stage);
+
+        // Stage 3 -> Stage 4 requires at least 1 document, then Staf advances WITHOUT waiting for Notaris ACC
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasErrors('stage');
+
+        $this->actingAs($staf)->post(route('documents.store'), [
+            'client_id' => $client->id,
+            'deed_case_id' => $case->id,
+            'kategori' => 'KTP',
+            'nama' => 'KTP Budi',
+            'is_complete_checked' => true,
+            'file' => UploadedFile::fake()->image('ktp.jpg', 400, 400)->size(500),
+        ])->assertRedirect();
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame(DeedStage::PENGERJAAN_AKTA, $case->fresh()->current_stage);
+
+        // Stage 4 (Verifikasi I): Staf cannot advance without Notaris ACC
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasErrors('stage');
+
+        // Staf uploads Draft Akta and requests Verifikasi I
+        $this->actingAs($staf)->post(route('documents.store'), [
+            'client_id' => $client->id,
+            'deed_case_id' => $case->id,
+            'kategori' => 'Draft Akta',
+            'nama' => 'Draft PT',
+            'file' => UploadedFile::fake()->create('draft.pdf', 500, 'application/pdf'),
+        ])->assertRedirect();
+
+        $this->actingAs($staf)->post(route('cases.request-draft', $case))->assertSessionHasNoErrors()->assertRedirect();
+
+        // Notaris ACCs Verifikasi I -> approves Draft, Documents, and DP, and advances Stage 4 -> Stage 5
+        $this->actingAs($notaris)->post(route('cases.approve-draft', $case))->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertSame(DraftStatus::APPROVED, $case->fresh()->draft_status);
+        $this->assertSame('approved', $case->fresh()->doc_approval_status);
+        $this->assertSame(PaymentStatus::LUNAS, $dp->fresh()->status);
+        $this->assertSame(DeedStage::PENANDATANGANAN_MINUTA, $case->fresh()->current_stage);
+
+        // Stage 5 -> Stage 6 -> Stage 7 -> Stage 8 -> Stage 9 -> Stage 10 can all be advanced by Staf
+        $this->actingAs($staf)->post(route('cases.advance', $case), ['tanggal_ttd_minuta' => '2026-12-03'])->assertSessionHasNoErrors();
+        $this->assertSame(DeedStage::PENERBITAN_AKTA_SK_AHU, $case->fresh()->current_stage);
+
+        $this->actingAs($staf)->post(route('cases.advance', $case), [
+            'nomor_akta' => '01',
+            'tanggal_akta' => '2026-12-03',
+            'nomor_sk_ahu' => 'AHU-0001.AH.01.01',
+            'tanggal_sk_ahu' => '2026-12-03',
+        ])->assertSessionHasNoErrors();
+        $this->assertSame(DeedStage::PEMILIK_MANFAAT, $case->fresh()->current_stage);
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasNoErrors();
+        $this->assertSame(DeedStage::TBNRI, $case->fresh()->current_stage);
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasNoErrors();
+        $this->assertSame(DeedStage::OSS_NIB, $case->fresh()->current_stage);
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasNoErrors();
+        $this->assertSame(DeedStage::PELUNASAN_BIAYA, $case->fresh()->current_stage);
+
+        // Stage 10 (Verifikasi II): Staf uploads pelunasan, cannot complete; Notaris completes in 1 click
+        $this->actingAs($staf)->post(route('payments.store'), [
+            'deed_case_id' => $case->id,
+            'termin_ke' => 2,
+            'payment_type' => 'pelunasan',
+            'jumlah' => 5000000,
+            'metode' => 'Transfer Bank',
+            'mark_as_paid' => true,
+            'bukti' => UploadedFile::fake()->image('pelunasan.jpg', 400, 400)->size(500),
+        ])->assertRedirect();
+
+        $this->actingAs($staf)->post(route('cases.advance', $case))->assertSessionHasErrors('stage');
+
+        $this->actingAs($notaris)->post(route('cases.advance', $case))->assertSessionHasNoErrors()->assertRedirect();
+        $this->assertTrue($case->fresh()->is_completed);
+        $this->assertSame(0, Payment::where('deed_case_id', $case->id)->where('status', PaymentStatus::MENUNGGU)->count());
     }
 }

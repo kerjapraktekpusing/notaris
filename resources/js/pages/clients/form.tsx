@@ -2,6 +2,7 @@ import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import {
     ArrowLeft,
     Building2,
+    Eye,
     FileText,
     FolderCheck,
     Plus,
@@ -12,8 +13,14 @@ import {
     UploadCloud,
     UserRound,
 } from 'lucide-react';
+import { useState } from 'react';
 import InputError from '@/components/input-error';
 import { CurrencyInput } from '@/components/notaris/currency-input';
+import {
+    FilePreviewDialog,
+    openFilePreview,
+    type FilePreviewPayload,
+} from '@/components/notaris/file-preview-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -104,12 +111,11 @@ type EditableClient = Client & {
 
 function makeInitialData(
     client?: EditableClient | null,
-    suggestedKode?: string,
 ): ClientFormData {
     const co = client?.company;
     const latestCase = client?.deed_cases?.[0];
     return {
-        kode: client?.kode ?? suggestedKode ?? '',
+        kode: client?.kode ?? '',
         jenis: client?.jenis ?? 'pribadi',
         nama: client?.nama ?? '',
         nik: client?.nik ?? '',
@@ -179,10 +185,8 @@ function makeInitialData(
 
 export default function ClientsForm({
     client,
-    suggestedKode,
 }: {
     client: EditableClient | null;
-    suggestedKode?: string;
 }) {
     const { notarisConfig } = usePage<{ notarisConfig: NotarisConfig }>().props;
     const isEdit = Boolean(client);
@@ -197,8 +201,9 @@ export default function ClientsForm({
         },
     ];
 
-    const form = useForm<ClientFormData>(
-        makeInitialData(client, suggestedKode),
+    const form = useForm<ClientFormData>(makeInitialData(client));
+    const [previewFile, setPreviewFile] = useState<FilePreviewPayload | null>(
+        null,
     );
     const allErrors = form.errors as Record<string, string | undefined>;
     const existingDocsCount = client?.documents?.length ?? 0;
@@ -428,22 +433,25 @@ export default function ClientsForm({
                                     Biodata Diri Klien (Sesuai KTP)
                                 </legend>
                                 <p className="text-xs text-muted-foreground">
-                                    Seluruh kolom identitas, kontak, dan
-                                    domisili wajib diisi lengkap.
+                                    Kolom bertanda * wajib diisi; kolom lainnya
+                                    bersifat opsional.
                                 </p>
                             </div>
                         </div>
                         <div className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
                             <div className="space-y-1.5">
                                 <Label htmlFor="client-kode">
-                                    Kode Klien (Otomatis) *
+                                    Kode Klien *
                                 </Label>
                                 <Input
                                     id="client-kode"
                                     value={form.data.kode}
-                                    readOnly
+                                    onChange={(e) =>
+                                        form.setData('kode', e.target.value)
+                                    }
+                                    placeholder="Contoh: KL-2026-001"
                                     required
-                                    className="bg-muted/50 font-semibold text-primary"
+                                    className="font-semibold text-primary"
                                 />
                                 <InputError message={allErrors.kode} />
                             </div>
@@ -457,6 +465,7 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('nama', e.target.value)
                                     }
+                                    placeholder="Contoh: Budi Santoso"
                                     required
                                 />
                                 <InputError message={allErrors.nama} />
@@ -469,13 +478,14 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('nik', e.target.value)
                                     }
+                                    placeholder="16 digit NIK sesuai KTP"
                                     required
                                 />
                                 <InputError message={allErrors.nik} />
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="client-npwp">
-                                    NPWP Pribadi *
+                                    NPWP Pribadi
                                 </Label>
                                 <Input
                                     id="client-npwp"
@@ -483,7 +493,7 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('npwp', e.target.value)
                                     }
-                                    required
+                                    placeholder="Contoh: 09.123.456.7-890.000"
                                 />
                                 <InputError message={allErrors.npwp} />
                             </div>
@@ -500,6 +510,7 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
+                                    placeholder="Contoh: Jakarta"
                                     required
                                 />
                                 <InputError message={allErrors.tempat_lahir} />
@@ -524,7 +535,7 @@ export default function ClientsForm({
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="client-jk">
-                                    Jenis Kelamin *
+                                    Jenis Kelamin
                                 </Label>
                                 <select
                                     id="client-jk"
@@ -536,15 +547,17 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
-                                    required
                                 >
+                                    <option value="">Pilih jenis kelamin</option>
                                     <option value="Laki-laki">Laki-laki</option>
                                     <option value="Perempuan">Perempuan</option>
                                 </select>
                                 <InputError message={allErrors.jenis_kelamin} />
                             </div>
                             <div className="space-y-1.5">
-                                <Label htmlFor="client-agama">Agama *</Label>
+                                <Label htmlFor="client-agama">
+                                    Agama
+                                </Label>
                                 <select
                                     id="client-agama"
                                     className={selectCls}
@@ -552,7 +565,6 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('agama', e.target.value)
                                     }
-                                    required
                                 >
                                     <option value="">Pilih agama</option>
                                     {[
@@ -638,13 +650,14 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
+                                    placeholder="Contoh: Wiraswasta / Direktur"
                                     required
                                 />
                                 <InputError message={allErrors.pekerjaan} />
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="client-ibu">
-                                    Nama Ibu Kandung *
+                                    Nama Ibu Kandung
                                 </Label>
                                 <Input
                                     id="client-ibu"
@@ -655,7 +668,7 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
-                                    required
+                                    placeholder="Contoh: Siti Aminah"
                                 />
                                 <InputError
                                     message={allErrors.nama_ibu_kandung}
@@ -671,12 +684,15 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('telepon', e.target.value)
                                     }
+                                    placeholder="Contoh: 081234567890"
                                     required
                                 />
                                 <InputError message={allErrors.telepon} />
                             </div>
                             <div className="space-y-1.5">
-                                <Label htmlFor="client-email">Email *</Label>
+                                <Label htmlFor="client-email">
+                                    Email
+                                </Label>
                                 <Input
                                     id="client-email"
                                     type="email"
@@ -684,7 +700,7 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('email', e.target.value)
                                     }
-                                    required
+                                    placeholder="Contoh: budi@perusahaan.co.id"
                                 />
                                 <InputError message={allErrors.email} />
                             </div>
@@ -698,12 +714,15 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('alamat', e.target.value)
                                     }
+                                    placeholder="Contoh: Jl. Merdeka No. 10"
                                     required
                                 />
                                 <InputError message={allErrors.alamat} />
                             </div>
                             <div className="space-y-1.5">
-                                <Label htmlFor="client-rtrw">RT / RW *</Label>
+                                <Label htmlFor="client-rtrw">
+                                    RT / RW
+                                </Label>
                                 <Input
                                     id="client-rtrw"
                                     value={form.data.rt_rw}
@@ -711,7 +730,6 @@ export default function ClientsForm({
                                         form.setData('rt_rw', e.target.value)
                                     }
                                     placeholder="001/002"
-                                    required
                                 />
                                 <InputError message={allErrors.rt_rw} />
                             </div>
@@ -728,6 +746,7 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
+                                    placeholder="Contoh: Menteng"
                                     required
                                 />
                                 <InputError message={allErrors.kelurahan} />
@@ -745,6 +764,7 @@ export default function ClientsForm({
                                             e.target.value,
                                         )
                                     }
+                                    placeholder="Contoh: Menteng"
                                     required
                                 />
                                 <InputError message={allErrors.kecamatan} />
@@ -759,6 +779,7 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('kota', e.target.value)
                                     }
+                                    placeholder="Contoh: Jakarta Pusat"
                                     required
                                 />
                                 <InputError message={allErrors.kota} />
@@ -773,13 +794,14 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('provinsi', e.target.value)
                                     }
+                                    placeholder="Contoh: DKI Jakarta"
                                     required
                                 />
                                 <InputError message={allErrors.provinsi} />
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="client-kodepos">
-                                    Kode Pos *
+                                    Kode Pos
                                 </Label>
                                 <Input
                                     id="client-kodepos"
@@ -787,7 +809,7 @@ export default function ClientsForm({
                                     onChange={(e) =>
                                         form.setData('kode_pos', e.target.value)
                                     }
-                                    required
+                                    placeholder="Contoh: 10310"
                                 />
                                 <InputError message={allErrors.kode_pos} />
                             </div>
@@ -806,9 +828,10 @@ export default function ClientsForm({
                                         Biodata Perusahaan / Badan Usaha
                                     </legend>
                                     <p className="text-xs text-muted-foreground">
-                                        Seluruh identitas &amp; kontak
-                                        perusahaan wajib diisi, kecuali rincian
-                                        modal &amp; saham bersifat opsional.
+                                        Kolom bertanda * wajib diisi; data
+                                        legalitas perusahaan (NPWP, NIB, SK AHU,
+                                        dll.) bersifat opsional untuk pendirian
+                                        baru.
                                     </p>
                                 </div>
                             </div>
@@ -826,6 +849,7 @@ export default function ClientsForm({
                                                 nama: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: PT Maju Bersama"
                                         required
                                     />
                                     <InputError
@@ -873,6 +897,7 @@ export default function ClientsForm({
                                                 jabatan: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: Direktur Utama"
                                         required
                                     />
                                     <InputError
@@ -892,6 +917,7 @@ export default function ClientsForm({
                                                 bidang_usaha: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: Perdagangan Besar & Jasa"
                                         required
                                     />
                                     <InputError
@@ -901,7 +927,9 @@ export default function ClientsForm({
                                     />
                                 </div>
                                 <div className="space-y-1.5">
-                                    <Label htmlFor="co-kbli">Kode KBLI *</Label>
+                                    <Label htmlFor="co-kbli">
+                                        Kode KBLI
+                                    </Label>
                                     <Input
                                         id="co-kbli"
                                         value={form.data.company.kbli}
@@ -911,7 +939,7 @@ export default function ClientsForm({
                                                 kbli: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 46100, 70209"
                                     />
                                     <InputError
                                         message={allErrors['company.kbli']}
@@ -919,7 +947,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-tahun">
-                                        Tahun Berdiri *
+                                        Tahun Berdiri
                                     </Label>
                                     <Input
                                         id="co-tahun"
@@ -930,7 +958,7 @@ export default function ClientsForm({
                                                 tahun_berdiri: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 2026"
                                     />
                                     <InputError
                                         message={
@@ -940,7 +968,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-npwp">
-                                        NPWP Perusahaan *
+                                        NPWP Perusahaan
                                     </Label>
                                     <Input
                                         id="co-npwp"
@@ -951,14 +979,16 @@ export default function ClientsForm({
                                                 npwp: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 01.234.567.8-901.000"
                                     />
                                     <InputError
                                         message={allErrors['company.npwp']}
                                     />
                                 </div>
                                 <div className="space-y-1.5">
-                                    <Label htmlFor="co-nib">NIB / OSS *</Label>
+                                    <Label htmlFor="co-nib">
+                                        NIB / OSS
+                                    </Label>
                                     <Input
                                         id="co-nib"
                                         value={form.data.company.nib}
@@ -968,7 +998,7 @@ export default function ClientsForm({
                                                 nib: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 1234567890123"
                                     />
                                     <InputError
                                         message={allErrors['company.nib']}
@@ -976,7 +1006,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-sk">
-                                        No. SK Kemenkumham *
+                                        No. SK Kemenkumham
                                     </Label>
                                     <Input
                                         id="co-sk"
@@ -987,7 +1017,7 @@ export default function ClientsForm({
                                                 sk_kemenkumham: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: AHU-0012345.AH.01.01"
                                     />
                                     <InputError
                                         message={
@@ -1008,6 +1038,7 @@ export default function ClientsForm({
                                                 direktur: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: Budi Santoso"
                                         required
                                     />
                                     <InputError
@@ -1016,7 +1047,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-komisaris">
-                                        Nama Komisaris *
+                                        Nama Komisaris
                                     </Label>
                                     <Input
                                         id="co-komisaris"
@@ -1027,7 +1058,7 @@ export default function ClientsForm({
                                                 komisaris: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: Siti Aminah"
                                     />
                                     <InputError
                                         message={allErrors['company.komisaris']}
@@ -1035,7 +1066,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-telepon">
-                                        Telepon Perusahaan *
+                                        Telepon Perusahaan
                                     </Label>
                                     <Input
                                         id="co-telepon"
@@ -1046,7 +1077,7 @@ export default function ClientsForm({
                                                 telepon: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 0215551234"
                                     />
                                     <InputError
                                         message={allErrors['company.telepon']}
@@ -1054,7 +1085,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-email">
-                                        Email Perusahaan *
+                                        Email Perusahaan
                                     </Label>
                                     <Input
                                         id="co-email"
@@ -1066,7 +1097,7 @@ export default function ClientsForm({
                                                 email: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: info@perusahaan.co.id"
                                     />
                                     <InputError
                                         message={allErrors['company.email']}
@@ -1085,6 +1116,7 @@ export default function ClientsForm({
                                                 alamat: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: Gedung Graha Mandiri Lt. 5, Jl. Imam Bonjol"
                                         required
                                     />
                                     <InputError
@@ -1104,6 +1136,7 @@ export default function ClientsForm({
                                                 kota: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: Jakarta Pusat"
                                         required
                                     />
                                     <InputError
@@ -1123,6 +1156,7 @@ export default function ClientsForm({
                                                 provinsi: e.target.value,
                                             })
                                         }
+                                        placeholder="Contoh: DKI Jakarta"
                                         required
                                     />
                                     <InputError
@@ -1131,7 +1165,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-kodepos">
-                                        Kode Pos Perusahaan *
+                                        Kode Pos Perusahaan
                                     </Label>
                                     <Input
                                         id="co-kodepos"
@@ -1142,7 +1176,7 @@ export default function ClientsForm({
                                                 kode_pos: e.target.value,
                                             })
                                         }
-                                        required
+                                        placeholder="Contoh: 10310"
                                     />
                                     <InputError
                                         message={allErrors['company.kode_pos']}
@@ -1151,13 +1185,13 @@ export default function ClientsForm({
 
                                 <div className="border-t border-amber-500/15 pt-3 sm:col-span-2 lg:col-span-3">
                                     <span className="text-[11px] font-bold tracking-[0.14em] text-amber-800/80 uppercase dark:text-amber-300/80">
-                                        Struktur Modal &amp; Saham (Opsional)
+                                        Struktur Modal &amp; Saham
                                     </span>
                                 </div>
 
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-modal-dasar">
-                                        Modal Dasar (Opsional)
+                                        Modal Dasar
                                     </Label>
                                     <CurrencyInput
                                         id="co-modal-dasar"
@@ -1168,12 +1202,12 @@ export default function ClientsForm({
                                                 modal_dasar: val,
                                             })
                                         }
-                                        placeholder="Opsional"
+                                        placeholder="Contoh: 100.000.000"
                                     />
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-modal-ditempatkan">
-                                        Modal Ditempatkan (Opsional)
+                                        Modal Ditempatkan
                                     </Label>
                                     <CurrencyInput
                                         id="co-modal-ditempatkan"
@@ -1186,12 +1220,12 @@ export default function ClientsForm({
                                                 modal_ditempatkan: val,
                                             })
                                         }
-                                        placeholder="Opsional"
+                                        placeholder="Contoh: 25.000.000"
                                     />
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-modal-disetor">
-                                        Modal Disetor (Opsional)
+                                        Modal Disetor
                                     </Label>
                                     <CurrencyInput
                                         id="co-modal-disetor"
@@ -1202,18 +1236,18 @@ export default function ClientsForm({
                                                 modal_disetor: val,
                                             })
                                         }
-                                        placeholder="Opsional"
+                                        placeholder="Contoh: 25.000.000"
                                     />
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-jumlah-saham">
-                                        Jumlah Saham (Opsional)
+                                        Jumlah Saham
                                     </Label>
                                     <Input
                                         id="co-jumlah-saham"
                                         type="number"
                                         min="0"
-                                        placeholder="Opsional (lembar)"
+                                        placeholder="Contoh: 1000 (lembar)"
                                         value={form.data.company.jumlah_saham}
                                         onChange={(e) =>
                                             form.setData('company', {
@@ -1225,7 +1259,7 @@ export default function ClientsForm({
                                 </div>
                                 <div className="space-y-1.5">
                                     <Label htmlFor="co-nominal-saham">
-                                        Nominal / Saham (Opsional)
+                                        Nominal / Saham
                                     </Label>
                                     <CurrencyInput
                                         id="co-nominal-saham"
@@ -1236,7 +1270,7 @@ export default function ClientsForm({
                                                 nominal_saham: val,
                                             })
                                         }
-                                        placeholder="Opsional"
+                                        placeholder="Contoh: 25.000"
                                     />
                                 </div>
                             </div>
@@ -1252,11 +1286,12 @@ export default function ClientsForm({
                             <div className="flex flex-1 items-center justify-between gap-2">
                                 <div>
                                     <legend className="text-sm font-semibold text-foreground">
-                                        Catatan Internal *
+                                        Catatan Internal
                                     </legend>
                                     <p className="text-xs text-muted-foreground">
                                         Ringkasan kebutuhan akta atau catatan
-                                        khusus pengurusan klien.
+                                        khusus pengurusan klien (boleh
+                                        dikosongkan).
                                     </p>
                                 </div>
                                 <StickyNote className="hidden size-4 text-amber-700/70 sm:block dark:text-amber-300/70" />
@@ -1269,12 +1304,11 @@ export default function ClientsForm({
                             <textarea
                                 id="client-catatan"
                                 className="flex min-h-24 w-full rounded-xl border border-input bg-background/80 px-3.5 py-2.5 text-sm shadow-2xs transition-colors focus-visible:border-amber-500/60 focus-visible:ring-2 focus-visible:ring-amber-500/20 focus-visible:outline-none"
-                                placeholder="Tuliskan catatan atau uraian pengurusan klien…"
+                                placeholder="Tuliskan catatan atau uraian pengurusan klien jika ada…"
                                 value={form.data.catatan}
                                 onChange={(e) =>
                                     form.setData('catatan', e.target.value)
                                 }
-                                required
                             />
                             <InputError message={allErrors.catatan} />
                         </div>
@@ -1338,7 +1372,7 @@ export default function ClientsForm({
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="case-target">
-                                    Target Selesai (Opsional)
+                                    Target Selesai
                                 </Label>
                                 <Input
                                     id="case-target"
@@ -1424,22 +1458,36 @@ export default function ClientsForm({
                                                     </div>
                                                     {doc.file_path && (
                                                         <Button
-                                                            asChild
+                                                            type="button"
                                                             size="sm"
                                                             variant="outline"
                                                             className="rounded-lg border-amber-500/25 hover:bg-amber-500/10"
+                                                            onClick={() =>
+                                                                openFilePreview(
+                                                                    {
+                                                                        title: doc.nama,
+                                                                        url: documentsRoute.download(
+                                                                            doc.id,
+                                                                        ).url,
+                                                                        downloadUrl:
+                                                                            documentsRoute.download(
+                                                                                doc.id,
+                                                                                {
+                                                                                    query: {
+                                                                                        download: 1,
+                                                                                    },
+                                                                                },
+                                                                            ).url,
+                                                                        mime:
+                                                                            doc.mime_type ??
+                                                                            null,
+                                                                    },
+                                                                    setPreviewFile,
+                                                                )
+                                                            }
                                                         >
-                                                            <a
-                                                                href={
-                                                                    documentsRoute.download(
-                                                                        doc.id,
-                                                                    ).url
-                                                                }
-                                                                target="_blank"
-                                                                rel="noreferrer"
-                                                            >
-                                                                Lihat File
-                                                            </a>
+                                                            <Eye className="mr-1 size-3.5" />
+                                                            Lihat File
                                                         </Button>
                                                     )}
                                                 </div>
@@ -1611,6 +1659,11 @@ export default function ClientsForm({
                     </div>
                 </form>
             </div>
+
+            <FilePreviewDialog
+                file={previewFile}
+                onClose={() => setPreviewFile(null)}
+            />
         </AppLayout>
     );
 }

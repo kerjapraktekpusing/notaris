@@ -11,8 +11,10 @@ use App\Services\DeedWorkflowService;
 use App\Services\FileStorageService;
 use App\Services\NotarisStatsService;
 use App\Support\DatabaseSearch;
+use App\Support\ListQuery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -31,6 +33,7 @@ class DocumentController extends Controller
     {
         $search = trim((string) $request->query('search', ''));
         $kategori = (string) $request->query('kategori', 'semua');
+        $perPage = ListQuery::perPage($request);
 
         $documents = Document::query()
             ->select([
@@ -66,7 +69,8 @@ class DocumentController extends Controller
                 });
             })
             ->latest()
-            ->get();
+            ->paginate($perPage)
+            ->withQueryString();
 
         return Inertia::render('documents/index', [
             'documents' => $documents,
@@ -75,6 +79,7 @@ class DocumentController extends Controller
             'filters' => [
                 'search' => $search,
                 'kategori' => $kategori,
+                'per_page' => $perPage,
             ],
         ]);
     }
@@ -82,6 +87,55 @@ class DocumentController extends Controller
     public function store(UpsertDocumentRequest $request): RedirectResponse
     {
         $data = $request->validated();
+
+        if (! empty($data['attachments'])) {
+            $caseId = ! empty($data['deed_case_id']) ? (int) $data['deed_case_id'] : null;
+
+            $count = DB::transaction(function () use ($data, $request, $caseId): int {
+                $saved = 0;
+
+                foreach ($data['attachments'] as $idx => $row) {
+                    $file = $request->file("attachments.{$idx}.file");
+                    $fileMeta = [];
+                    if ($file) {
+                        $stored = $this->fileStorage->store($file, "clients/{$data['client_id']}/documents");
+                        $fileMeta = [
+                            'file_disk' => $stored['disk'],
+                            'file_path' => $stored['path'],
+                            'file_name' => $stored['name'],
+                            'mime_type' => $stored['mime'],
+                            'file_size' => $stored['size'],
+                        ];
+                    }
+
+                    $doc = Document::create([
+                        'client_id' => $data['client_id'],
+                        'deed_case_id' => $caseId,
+                        'kategori' => $row['kategori'],
+                        'nama' => $row['nama'],
+                        'nomor_dokumen' => $row['nomor_dokumen'] ?? null,
+                        'tanggal_dokumen' => $data['tanggal_dokumen'] ?? now()->toDateString(),
+                        'is_complete_checked' => (bool) ($data['is_complete_checked'] ?? true),
+                        'uploaded_by' => $request->user()->id,
+                        ...$fileMeta,
+                    ]);
+
+                    $this->activityLog->record($request->user(), 'Tambah dokumen', $doc, $doc->nama);
+                    $saved++;
+                }
+
+                if ($caseId) {
+                    $targetCase = DeedCase::find($caseId);
+                    if ($targetCase) {
+                        $this->workflow->resubmitRevisionIfNeeded($targetCase, $request->user());
+                    }
+                }
+
+                return $saved;
+            });
+
+            return back()->with('success', "{$count} dokumen berhasil disimpan.");
+        }
 
         $fileMeta = [];
         if ($request->hasFile('file')) {
@@ -263,7 +317,11 @@ class DocumentController extends Controller
 
     public function destroy(Request $request, Document $document): RedirectResponse
     {
-        Gate::authorize('notaris');
+        abort_if(
+            $document->is_verified && $document->kategori !== 'Draft Akta' && ! $request->user()->isNotaris(),
+            403,
+            'Hanya Notaris yang dapat menghapus dokumen yang sudah disahkan.',
+        );
 
         $name = $document->nama;
         $this->fileStorage->delete($document->file_disk, $document->file_path);

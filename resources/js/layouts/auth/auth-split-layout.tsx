@@ -15,19 +15,22 @@ import type { AuthLayoutProps } from '@/types';
 
 const highlights = [
     {
+        step: '01',
         icon: FileCheck2,
-        title: 'Monitoring 10 Tahap Akta',
-        desc: 'Pantau alur berkas secara real-time dari biodata hingga selesai.',
+        title: 'Monitoring Tahapan Akta',
+        desc: 'Setiap tahapan tercatat dan terlihat statusnya, sehingga progres akta klien mudah dipantau kapan saja.',
     },
     {
+        step: '02',
         icon: ShieldCheck,
-        title: 'Otorisasi Resmi Notaris',
-        desc: 'Validasi terpusat untuk dokumen klien, draf akta, minuta & termin.',
+        title: 'Otorisasi Notaris',
+        desc: 'Validasi resmi dokumen klien, draf akta, minuta, serta termin biaya.',
     },
     {
+        step: '03',
         icon: FolderArchive,
-        title: 'Pengarsipan Digital Rapi',
-        desc: 'Folder klien terstruktur, BAST serah terima & cetak dokumen resmi.',
+        title: 'Pengarsipan Rapi',
+        desc: 'Arsip folder klien terstruktur, BAST serah terima, dan cetak laporan.',
     },
 ];
 
@@ -74,18 +77,18 @@ export default function AuthSplitLayout({
                     <div className="space-y-3">
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-[10px] font-semibold tracking-[0.18em] text-amber-300 uppercase">
                             <Sparkles className="size-3 text-amber-400" />
-                            Kantor Notaris &amp; PPAT
+                            Sistem Informasi Kantor Notaris
                         </span>
                         <h2 className="font-serif text-[clamp(1.8rem,2.6vw,2.6rem)] leading-[1.12] font-bold tracking-tight text-amber-50">
-                            Presisi Hukum dalam{' '}
+                            Data Klien Terpusat,{' '}
                             <span className="bg-gradient-to-r from-amber-200 via-amber-400 to-amber-500 bg-clip-text text-transparent">
-                                Setiap Tahap Akta
+                                Progres Akta Terpantau
                             </span>
                         </h2>
                         <p className="text-sm leading-relaxed text-amber-100/75">
-                            Platform kerja internal untuk menjaga ketertiban
-                            alur pembuatan akta, validasi Notaris, hingga
-                            pengarsipan dokumen hukum klien.
+                            Kelola biodata, manajemen dokumen, dan monitoring
+                            status akta setiap klien dalam satu sistem yang
+                            tertata.
                         </p>
                     </div>
 
@@ -94,15 +97,20 @@ export default function AuthSplitLayout({
                             const Icon = item.icon;
                             return (
                                 <div
-                                    key={item.title}
+                                    key={item.step}
                                     className="flex items-start gap-3.5 rounded-2xl border border-amber-500/15 bg-white/[0.03] px-4 py-3 backdrop-blur-xs"
                                 >
                                     <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/15 text-amber-300">
                                         <Icon className="size-4" />
                                     </div>
-                                    <div className="min-w-0">
-                                        <div className="text-sm font-semibold text-amber-50">
-                                            {item.title}
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="text-sm font-semibold text-amber-50">
+                                                {item.title}
+                                            </div>
+                                            <span className="font-mono text-[11px] font-semibold text-amber-400/65">
+                                                {item.step}
+                                            </span>
                                         </div>
                                         <div className="mt-0.5 text-xs leading-snug text-amber-100/65">
                                             {item.desc}
@@ -115,8 +123,8 @@ export default function AuthSplitLayout({
                 </div>
 
                 <div className="relative z-10 text-xs text-amber-100/60">
-                    Notaris Suite • Kantor Notaris &amp; PPAT Nurul Huda Nelson,
-                    S.H., M.Kn.
+                    Notaris Suite • Kantor Notaris Nurul Huda Nelson, S.H.,
+                    M.Kn.
                 </div>
             </section>
 

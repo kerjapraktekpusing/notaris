@@ -21,11 +21,24 @@ import { useEffect, useState } from 'react';
 import InputError from '@/components/input-error';
 import { ConfirmNoteDialog } from '@/components/notaris/confirm-note-dialog';
 import { CurrencyInput } from '@/components/notaris/currency-input';
+import {
+    FilePreviewDialog,
+    openFilePreview,
+    type FilePreviewPayload,
+} from '@/components/notaris/file-preview-dialog';
 import { PaymentBadge } from '@/components/notaris/payment-badge';
 import { StageBadge } from '@/components/notaris/stage-badge';
 import { StatCard } from '@/components/notaris/stat-card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AppLayout from '@/layouts/app-layout';
@@ -73,10 +86,31 @@ export default function CasesShow({
         | 'skip'
         | 'revert'
         | 'revision'
+        | 'approve_draft'
         | 'reject_doc'
         | 'delete'
         | null
     >(null);
+    const [deleteDocTarget, setDeleteDocTarget] = useState<{
+        id: number;
+        nama: string;
+        label: string;
+    } | null>(null);
+    const [confirmPaymentTarget, setConfirmPaymentTarget] = useState<{
+        id: number;
+        no_inv: string;
+        jumlah: number;
+    } | null>(null);
+    const [deletePaymentTarget, setDeletePaymentTarget] = useState<{
+        id: number;
+        no_inv: string;
+        jumlah: number;
+    } | null>(null);
+    const [previewFile, setPreviewFile] = useState<FilePreviewPayload | null>(
+        null,
+    );
+    const openPreview = (file: FilePreviewPayload) =>
+        openFilePreview(file, setPreviewFile);
     const [actionBusy, setActionBusy] = useState(false);
 
     const stages = notarisConfig.stages;
@@ -89,6 +123,20 @@ export default function CasesShow({
     const maxBytes = notarisConfig.maxFileKb * 1024;
     const [payFileError, setPayFileError] = useState<string | null>(null);
     const [stageFileError, setStageFileError] = useState<string | null>(null);
+    const nonDraftCategories = notarisConfig.kategoriDokumen.filter(
+        (k) => k !== 'Draft Akta',
+    );
+    const defaultExtraCategory = nonDraftCategories[0] ?? 'KTP';
+    const [extraDocRows, setExtraDocRows] = useState<
+        {
+            kategori: string;
+            nama: string;
+            nomor_dokumen: string;
+            file: File | null;
+            error: string | null;
+        }[]
+    >([]);
+    const [batchDocBusy, setBatchDocBusy] = useState(false);
     const [showExtraDocUpload, setShowExtraDocUpload] = useState(false);
     const [showStage6Upload, setShowStage6Upload] = useState(false);
 
@@ -126,6 +174,9 @@ export default function CasesShow({
         'Notaris';
     const draftDocs = deedCase.documents.filter(
         (d) => d.kategori === 'Draft Akta',
+    );
+    const nonDraftDocs = deedCase.documents.filter(
+        (d) => d.kategori !== 'Draft Akta',
     );
     const stage6Docs = deedCase.documents.filter(
         (d) =>
@@ -325,18 +376,22 @@ export default function CasesShow({
     }, [deedCase.id, deedCase.current_stage]);
 
     const handleStageDocSubmit = (
-        e: React.FormEvent,
-        mode: 'doc' | 'draft' | 'stage6',
+        e: React.FormEvent<HTMLFormElement>,
+        mode: 'doc' | 'draft' | 'stage6' | 'draft_stage6',
     ) => {
         e.preventDefault();
         if (stageFileError) return;
-        if (mode === 'draft' && !stageDocForm.data.file) {
+        if ((mode === 'draft' || mode === 'draft_stage6') && !stageDocForm.data.file) {
             setStageFileError('Pilih file Draf Akta terlebih dahulu.');
             return;
         }
+        const formEl = e.currentTarget;
         stageDocForm.transform((data) => ({
             ...data,
-            kategori: mode === 'draft' ? 'Draft Akta' : data.kategori,
+            kategori:
+                mode === 'draft' || mode === 'draft_stage6'
+                    ? 'Draft Akta'
+                    : data.kategori,
             submit_doc_approval: mode === 'doc',
             submit_draft_approval: mode === 'draft',
         }));
@@ -344,17 +399,86 @@ export default function CasesShow({
             forceFormData: true,
             preserveScroll: true,
             onSuccess: () => {
+                formEl.reset();
                 setStageFileError(null);
                 setShowStage6Upload(false);
+                setShowExtraDocUpload(false);
                 stageDocForm.setData({
                     ...stageDocForm.data,
-                    nama: mode === 'draft' ? `Draf ${deedCase.jenis_akta}` : '',
+                    nama:
+                        mode === 'draft' || mode === 'draft_stage6'
+                            ? `Draf ${deedCase.jenis_akta}`
+                            : '',
                     nomor_dokumen: '',
                     keterangan: '',
                     file: null,
                 });
             },
         });
+    };
+
+    const addExtraDocRow = () => {
+        setExtraDocRows((rows) => [
+            ...rows,
+            {
+                kategori: defaultExtraCategory,
+                nama: '',
+                nomor_dokumen: '',
+                file: null,
+                error: null,
+            },
+        ]);
+    };
+
+    const removeExtraDocRow = (idx: number) => {
+        setExtraDocRows((rows) => rows.filter((_, i) => i !== idx));
+    };
+
+    const updateExtraDocRow = (
+        idx: number,
+        patch: Partial<{
+            kategori: string;
+            nama: string;
+            nomor_dokumen: string;
+            file: File | null;
+            error: string | null;
+        }>,
+    ) => {
+        setExtraDocRows((rows) =>
+            rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)),
+        );
+    };
+
+    const handleBatchDocSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        if (extraDocRows.some((r) => Boolean(r.error) || !r.file)) {
+            return;
+        }
+        const formEl = e.currentTarget;
+        setBatchDocBusy(true);
+        router.post(
+            documentsRoute.store().url,
+            {
+                client_id: deedCase.client_id,
+                deed_case_id: deedCase.id,
+                is_complete_checked: true,
+                attachments: extraDocRows.map((r) => ({
+                    kategori: r.kategori,
+                    nama: r.nama,
+                    nomor_dokumen: r.nomor_dokumen,
+                    file: r.file,
+                })),
+            },
+            {
+                forceFormData: true,
+                preserveScroll: true,
+                onSuccess: () => {
+                    formEl.reset();
+                    setExtraDocRows([]);
+                },
+                onFinish: () => setBatchDocBusy(false),
+            },
+        );
     };
 
     const handleStageMetaSubmit = (e: React.FormEvent) => {
@@ -414,6 +538,8 @@ export default function CasesShow({
                 { notes: note },
                 opts,
             );
+        } else if (dialogMode === 'approve_draft') {
+            router.post(casesRoute.approveDraft(deedCase.id).url, {}, opts);
         } else if (dialogMode === 'reject_doc') {
             router.post(
                 casesRoute.rejectDoc(deedCase.id).url,
@@ -423,6 +549,46 @@ export default function CasesShow({
         } else if (dialogMode === 'delete') {
             router.delete(casesRoute.destroy(deedCase.id).url, opts);
         }
+    };
+
+    const handleDeleteDocConfirm = () => {
+        if (!deleteDocTarget) return;
+        setActionBusy(true);
+        router.delete(documentsRoute.destroy(deleteDocTarget.id).url, {
+            preserveScroll: true,
+            onFinish: () => {
+                setActionBusy(false);
+                setDeleteDocTarget(null);
+            },
+        });
+    };
+
+    const handleConfirmPayment = () => {
+        if (!confirmPaymentTarget) return;
+        setActionBusy(true);
+        router.post(
+            paymentsRoute.confirm(confirmPaymentTarget.id).url,
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => {
+                    setActionBusy(false);
+                    setConfirmPaymentTarget(null);
+                },
+            },
+        );
+    };
+
+    const handleDeletePayment = () => {
+        if (!deletePaymentTarget) return;
+        setActionBusy(true);
+        router.delete(paymentsRoute.destroy(deletePaymentTarget.id).url, {
+            preserveScroll: true,
+            onFinish: () => {
+                setActionBusy(false);
+                setDeletePaymentTarget(null);
+            },
+        });
     };
 
     const handlePrint = () => {
@@ -500,7 +666,8 @@ export default function CasesShow({
         if (deedCase.is_completed) return false;
         if (
             deedCase.current_stage === 'verifikasi_dokumen' &&
-            (effectiveDocStatus !== 'approved' || !hasConfirmedDp)
+            deedCase.documents.length === 0 &&
+            !isNotaris
         ) {
             return false;
         }
@@ -512,7 +679,7 @@ export default function CasesShow({
         }
         if (
             deedCase.current_stage === 'penandatanganan_minuta' &&
-            (!isNotaris || effectiveTglMinuta === '')
+            effectiveTglMinuta === ''
         ) {
             return false;
         }
@@ -536,30 +703,24 @@ export default function CasesShow({
     const blockReason = (() => {
         if (deedCase.is_completed)
             return 'Berkas akta telah selesai sepenuhnya.';
-        if (deedCase.current_stage === 'verifikasi_dokumen') {
-            if (effectiveDocStatus !== 'approved' && !hasConfirmedDp) {
-                return 'Verifikasi dokumen dan pembayaran DP 50% wajib di-ACC oleh Notaris sebelum masuk ke tahap Pengerjaan Akta.';
-            }
-            if (effectiveDocStatus !== 'approved') {
-                return 'Verifikasi dokumen wajib diajukan dan di-ACC oleh Notaris sebelum Pengerjaan Akta.';
-            }
-            if (!hasConfirmedDp) {
-                return 'Verifikasi dokumen sudah di-ACC, namun pembayaran DP 50% wajib di-ACC (Lunas) oleh Notaris terlebih dahulu sebelum Pengerjaan Akta.';
-            }
+        if (
+            deedCase.current_stage === 'verifikasi_dokumen' &&
+            deedCase.documents.length === 0 &&
+            !isNotaris
+        ) {
+            return 'Minimal 1 dokumen persyaratan wajib diunggah oleh Staf sebelum masuk ke tahap Pengerjaan Akta.';
         }
         if (
             deedCase.current_stage === 'pengerjaan_akta' &&
             deedCase.draft_status !== 'approved'
         ) {
-            return 'Draf akta wajib di-ACC oleh Notaris sebelum Penandatanganan Minuta Akta.';
+            return 'Verifikasi I (Draf Akta, Dokumen & DP) wajib disetujui Notaris sebelum Penandatanganan Minuta Akta.';
         }
-        if (deedCase.current_stage === 'penandatanganan_minuta') {
-            if (!isNotaris) {
-                return 'Pengesahan Penandatanganan Minuta Akta hanya dapat dilakukan oleh Notaris.';
-            }
-            if (effectiveTglMinuta === '') {
-                return 'Tanggal TTD Minuta wajib diisi terlebih dahulu sebelum mengesahkan ke Penerbitan Akta & SK AHU.';
-            }
+        if (
+            deedCase.current_stage === 'penandatanganan_minuta' &&
+            effectiveTglMinuta === ''
+        ) {
+            return 'Tanggal TTD Minuta wajib diisi terlebih dahulu sebelum melanjutkan ke Penerbitan Akta & SK AHU.';
         }
         if (deedCase.current_stage === 'penerbitan_akta_sk_ahu') {
             if (effectiveNomorAkta === '' || effectiveTglAkta === '') {
@@ -573,7 +734,7 @@ export default function CasesShow({
             }
         }
         if (deedCase.current_stage === 'pelunasan_biaya' && !isNotaris) {
-            return 'Pengesahan akhir Pelunasan Biaya hanya dapat diselesaikan oleh Notaris.';
+            return 'Verifikasi II (Finalisasi & Pelunasan Biaya) hanya dapat disahkan oleh Notaris.';
         }
         return '';
     })();
@@ -823,12 +984,10 @@ export default function CasesShow({
                                                         (hasConfirmedDp ? (
                                                             <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
                                                                 ✓ DP Di-ACC
-                                                                Notaris
                                                             </Badge>
                                                         ) : hasPendingDp ? (
-                                                            <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                Menunggu ACC
-                                                                Notaris
+                                                            <Badge className="border-sky-200 bg-sky-50 text-[10px] text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-300">
+                                                                Dicatat Staf (Audit Tahap 4)
                                                             </Badge>
                                                         ) : hasRejectedDp ? (
                                                             <Badge
@@ -843,14 +1002,11 @@ export default function CasesShow({
                                                         (effectiveDocStatus ===
                                                         'approved' ? (
                                                             <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                ✓ Dokumen Di-ACC
-                                                                Notaris
+                                                                ✓ Dokumen Sah
                                                             </Badge>
-                                                        ) : effectiveDocStatus ===
-                                                          'pending_approval' ? (
-                                                            <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                Menunggu ACC
-                                                                Notaris
+                                                        ) : deedCase.documents.length > 0 ? (
+                                                            <Badge className="border-sky-200 bg-sky-50 text-[10px] text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:bg-sky-950/60 dark:text-sky-300">
+                                                                ✓ Ceklis Staf ({deedCase.documents.length} Berkas)
                                                             </Badge>
                                                         ) : effectiveDocStatus ===
                                                           'rejected' ? (
@@ -866,14 +1022,12 @@ export default function CasesShow({
                                                         (deedCase.draft_status ===
                                                         'approved' ? (
                                                             <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                ✓ Sudah di-ACC
-                                                                Notaris
+                                                                ✓ Verifikasi I Disetujui
                                                             </Badge>
                                                         ) : deedCase.draft_status ===
                                                           'pending_approval' ? (
                                                             <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                Menunggu ACC
-                                                                Notaris
+                                                                Menunggu Verifikasi I Notaris
                                                             </Badge>
                                                         ) : deedCase.draft_status ===
                                                           'revision_requested' ? (
@@ -882,20 +1036,6 @@ export default function CasesShow({
                                                                 className="text-[10px]"
                                                             >
                                                                 Perlu Revisi
-                                                            </Badge>
-                                                        ) : null)}
-                                                    {s.key ===
-                                                        'penandatanganan_minuta' &&
-                                                        (isDone &&
-                                                        !isSkipped ? (
-                                                            <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                ✓ Sudah di-ACC
-                                                                Notaris
-                                                            </Badge>
-                                                        ) : isCurrent ? (
-                                                            <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                Menunggu ACC
-                                                                Notaris
                                                             </Badge>
                                                         ) : null)}
                                                     {s.key ===
@@ -909,10 +1049,9 @@ export default function CasesShow({
                                                                     'lunas',
                                                         ) ? (
                                                             <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                ✓ Sudah di-ACC
-                                                                Notaris
+                                                                ✓ Verifikasi II Disetujui
                                                             </Badge>
-                                                        ) : deedCase.payments.some(
+                                                        ) : isCurrent || deedCase.payments.some(
                                                               (p) =>
                                                                   p.payment_type ===
                                                                       'pelunasan' &&
@@ -920,8 +1059,7 @@ export default function CasesShow({
                                                                       'menunggu',
                                                           ) ? (
                                                             <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                Menunggu ACC
-                                                                Notaris
+                                                                Menunggu Verifikasi II Notaris
                                                             </Badge>
                                                         ) : deedCase.payments.some(
                                                               (p) =>
@@ -996,116 +1134,52 @@ export default function CasesShow({
                                     'verifikasi_dokumen' &&
                                     !deedCase.is_completed && (
                                         <div className="space-y-3 rounded-xl border border-amber-500/20 bg-amber-500/[0.04] p-4 shadow-xs">
-                                            <div className="space-y-2">
+                                            <div className="space-y-1.5">
                                                 <div className="text-xs font-semibold">
-                                                    Status Persetujuan
-                                                    Verifikasi Dokumen
+                                                    Status Kelengkapan Dokumen
+                                                    (Staf)
                                                 </div>
                                                 <div className="text-xs">
                                                     {effectiveDocStatus ===
-                                                        'approved' && (
+                                                    'approved' ? (
                                                         <span className="font-medium text-emerald-600 dark:text-emerald-400">
-                                                            ✓ Disetujui (ACC)
-                                                            oleh{' '}
-                                                            {
-                                                                latestDocVerifierName
-                                                            }
+                                                            ✓ Disahkan Notaris
+                                                            {latestDocVerifierName
+                                                                ? ` (${latestDocVerifierName})`
+                                                                : ''}
                                                             {deedCase.doc_approval_notes
                                                                 ? ` — ${deedCase.doc_approval_notes}`
                                                                 : ''}
                                                         </span>
-                                                    )}
-                                                    {effectiveDocStatus ===
-                                                        'pending_approval' && (
-                                                        <span className="font-medium text-amber-600 dark:text-amber-400">
-                                                            Menunggu persetujuan
-                                                            Notaris
-                                                        </span>
-                                                    )}
-                                                    {effectiveDocStatus ===
-                                                        'rejected' && (
+                                                    ) : effectiveDocStatus ===
+                                                      'rejected' ? (
                                                         <span className="font-medium text-destructive">
-                                                            Ditolak Notaris:{' '}
+                                                            Perlu Perbaikan:{' '}
                                                             {deedCase.doc_approval_notes ||
                                                                 'Periksa kembali dokumen'}
                                                         </span>
-                                                    )}
-                                                    {effectiveDocStatus ===
-                                                        'none' && (
+                                                    ) : deedCase.documents
+                                                          .length > 0 ? (
+                                                        <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                                                            ✓{' '}
+                                                            {
+                                                                deedCase
+                                                                    .documents
+                                                                    .length
+                                                            }{' '}
+                                                            berkas persyaratan
+                                                            terlampir — siap
+                                                            lanjut ke Tahap 4
+                                                            (Pengerjaan Akta).
+                                                        </span>
+                                                    ) : (
                                                         <span className="text-muted-foreground">
-                                                            {deedCase.documents
-                                                                .length > 0
-                                                                ? 'Dokumen dari Data Klien siap diajukan ke Notaris.'
-                                                                : 'Belum ada dokumen terlampir.'}
+                                                            Belum ada dokumen
+                                                            terlampir. Unggah
+                                                            dokumen persyaratan
+                                                            di bawah ini.
                                                         </span>
                                                     )}
-                                                </div>
-                                                <div className="flex flex-wrap gap-2 pt-1">
-                                                    {!isNotaris &&
-                                                        deedCase.documents
-                                                            .length > 0 &&
-                                                        (effectiveDocStatus ===
-                                                            'none' ||
-                                                            effectiveDocStatus ===
-                                                                'rejected') && (
-                                                            <Button
-                                                                size="sm"
-                                                                onClick={() =>
-                                                                    router.post(
-                                                                        casesRoute.requestDocApproval(
-                                                                            deedCase.id,
-                                                                        ).url,
-                                                                        {},
-                                                                        {
-                                                                            preserveScroll: true,
-                                                                        },
-                                                                    )
-                                                                }
-                                                            >
-                                                                {effectiveDocStatus ===
-                                                                'rejected'
-                                                                    ? 'Ajukan Ulang Persetujuan ke Notaris'
-                                                                    : 'Ajukan Persetujuan ke Notaris'}
-                                                            </Button>
-                                                        )}
-                                                    {isNotaris &&
-                                                        effectiveDocStatus !==
-                                                            'approved' && (
-                                                            <>
-                                                                <Button
-                                                                    size="sm"
-                                                                    onClick={() =>
-                                                                        router.post(
-                                                                            casesRoute.approveDoc(
-                                                                                deedCase.id,
-                                                                            )
-                                                                                .url,
-                                                                            {},
-                                                                            {
-                                                                                preserveScroll: true,
-                                                                            },
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    <Check className="mr-1 size-3.5" />{' '}
-                                                                    ACC
-                                                                    Verifikasi
-                                                                    Dokumen
-                                                                </Button>
-                                                                <Button
-                                                                    size="sm"
-                                                                    variant="destructive"
-                                                                    onClick={() =>
-                                                                        setDialogMode(
-                                                                            'reject_doc',
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    Tolak dengan
-                                                                    Catatan
-                                                                </Button>
-                                                            </>
-                                                        )}
                                                 </div>
                                             </div>
 
@@ -1162,16 +1236,34 @@ export default function CasesShow({
                                                                             <div className="flex min-w-0 items-start gap-2.5">
                                                                                 {isImage &&
                                                                                 d.file_path ? (
-                                                                                    <a
-                                                                                        href={
-                                                                                            documentsRoute.download(
-                                                                                                d.id,
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        aria-label={`Pratinjau ${d.nama}`}
+                                                                                        onClick={() =>
+                                                                                            openPreview(
+                                                                                                {
+                                                                                                    title: d.nama,
+                                                                                                    url: documentsRoute.download(
+                                                                                                        d.id,
+                                                                                                    )
+                                                                                                        .url,
+                                                                                                    downloadUrl:
+                                                                                                        documentsRoute.download(
+                                                                                                            d.id,
+                                                                                                            {
+                                                                                                                query: {
+                                                                                                                    download: 1,
+                                                                                                                },
+                                                                                                            },
+                                                                                                        )
+                                                                                                            .url,
+                                                                                                    mime:
+                                                                                                        d.mime_type ??
+                                                                                                        null,
+                                                                                                },
                                                                                             )
-                                                                                                .url
                                                                                         }
-                                                                                        target="_blank"
-                                                                                        rel="noreferrer"
-                                                                                        className="shrink-0 overflow-hidden rounded-md border bg-muted"
+                                                                                        className="shrink-0 overflow-hidden rounded-md border bg-muted transition-opacity hover:opacity-85"
                                                                                     >
                                                                                         <img
                                                                                             src={
@@ -1185,7 +1277,7 @@ export default function CasesShow({
                                                                                             }
                                                                                             className="size-11 object-cover"
                                                                                         />
-                                                                                    </a>
+                                                                                    </button>
                                                                                 ) : (
                                                                                     <div className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted/60 text-muted-foreground">
                                                                                         <FileText className="size-4" />
@@ -1222,51 +1314,57 @@ export default function CasesShow({
                                                                                 {docApproved ? (
                                                                                     <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
                                                                                         ✓
-                                                                                        Di-ACC
+                                                                                        Sah
                                                                                     </Badge>
                                                                                 ) : d.is_rejected ? (
                                                                                     <Badge
                                                                                         variant="destructive"
                                                                                         className="text-[10px]"
                                                                                     >
-                                                                                        Ditolak
-                                                                                    </Badge>
-                                                                                ) : effectiveDocStatus ===
-                                                                                  'pending_approval' ? (
-                                                                                    <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                                        Menunggu
-                                                                                        ACC
+                                                                                        Perlu Perbaikan
                                                                                     </Badge>
                                                                                 ) : (
                                                                                     <Badge
-                                                                                        variant="outline"
+                                                                                        variant="secondary"
                                                                                         className="text-[10px]"
                                                                                     >
-                                                                                        Menunggu
-                                                                                        Pengajuan
+                                                                                        ✓ Terlampir
                                                                                     </Badge>
                                                                                 )}
                                                                                 {d.file_path && (
                                                                                     <Button
-                                                                                        asChild
+                                                                                        type="button"
                                                                                         size="sm"
                                                                                         variant="outline"
                                                                                         className="h-7 px-2 text-[11px]"
+                                                                                        onClick={() =>
+                                                                                            openPreview(
+                                                                                                {
+                                                                                                    title: d.nama,
+                                                                                                    url: documentsRoute.download(
+                                                                                                        d.id,
+                                                                                                    )
+                                                                                                        .url,
+                                                                                                    downloadUrl:
+                                                                                                        documentsRoute.download(
+                                                                                                            d.id,
+                                                                                                            {
+                                                                                                                query: {
+                                                                                                                    download: 1,
+                                                                                                                },
+                                                                                                            },
+                                                                                                        )
+                                                                                                            .url,
+                                                                                                    mime:
+                                                                                                        d.mime_type ??
+                                                                                                        null,
+                                                                                                },
+                                                                                            )
+                                                                                        }
                                                                                     >
-                                                                                        <a
-                                                                                            href={
-                                                                                                documentsRoute.download(
-                                                                                                    d.id,
-                                                                                                )
-                                                                                                    .url
-                                                                                            }
-                                                                                            target="_blank"
-                                                                                            rel="noreferrer"
-                                                                                        >
-                                                                                            <Eye className="mr-1 size-3" />
-                                                                                            Lihat
-                                                                                            File
-                                                                                        </a>
+                                                                                        <Eye className="mr-1 size-3" />
+                                                                                        Lihat
+                                                                                        File
                                                                                     </Button>
                                                                                 )}
                                                                             </div>
@@ -1495,10 +1593,7 @@ export default function CasesShow({
                                                             <FileUp className="mr-1.5 size-3.5" />
                                                             {stageDocForm.processing
                                                                 ? 'Mengunggah…'
-                                                                : effectiveDocStatus ===
-                                                                    'pending_approval'
-                                                                  ? 'Menunggu ACC Notaris…'
-                                                                  : 'Simpan & Ajukan Persetujuan ke Notaris'}
+                                                                : 'Simpan Dokumen Persyaratan'}
                                                         </Button>
                                                     </form>
                                                 ) : (
@@ -1578,14 +1673,14 @@ export default function CasesShow({
                                                     {deedCase.draft_status ===
                                                         'none' && (
                                                         <span className="text-muted-foreground">
-                                                            {draftDocs.length >
-                                                            0
-                                                                ? 'Draf sudah diunggah — siap diajukan ke Notaris.'
-                                                                : 'Belum ada file draf akta yang diunggah.'}
+                                                            Siap diajukan untuk
+                                                            Verifikasi I Notaris
+                                                            (DP, Dokumen &amp;
+                                                            Pengerjaan Akta).
                                                         </span>
                                                     )}
                                                 </div>
-                                                <div className="flex flex-wrap gap-2 pt-1">
+                                                <div className="flex flex-wrap items-center gap-2 pt-1">
                                                     {!isNotaris &&
                                                         (deedCase.draft_status ===
                                                             'none' ||
@@ -1595,7 +1690,7 @@ export default function CasesShow({
                                                                 size="sm"
                                                                 variant="outline"
                                                                 disabled={
-                                                                    draftDocs.length ===
+                                                                    extraDocRows.length >
                                                                     0
                                                                 }
                                                                 onClick={() =>
@@ -1620,20 +1715,9 @@ export default function CasesShow({
                                                             <>
                                                                 <Button
                                                                     size="sm"
-                                                                    disabled={
-                                                                        draftDocs.length ===
-                                                                        0
-                                                                    }
                                                                     onClick={() =>
-                                                                        router.post(
-                                                                            casesRoute.approveDraft(
-                                                                                deedCase.id,
-                                                                            )
-                                                                                .url,
-                                                                            {},
-                                                                            {
-                                                                                preserveScroll: true,
-                                                                            },
+                                                                        setDialogMode(
+                                                                            'approve_draft',
                                                                         )
                                                                     }
                                                                 >
@@ -1653,43 +1737,156 @@ export default function CasesShow({
                                                                 </Button>
                                                             </>
                                                         )}
+                                                    {extraDocRows.length > 0 && (
+                                                        <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                                                            Simpan atau tutup
+                                                            form dokumen
+                                                            tambahan terlebih
+                                                            dahulu sebelum
+                                                            mengajukan
+                                                            persetujuan ke
+                                                            Notaris.
+                                                        </p>
+                                                    )}
                                                 </div>
                                             </div>
 
-                                            {/* Preview Daftar Draf Akta */}
-                                            <div className="space-y-2 border-t pt-2.5">
+                                            {/* Preview File dari Tahap Sebelumnya (Tahap 2: Bukti DP & Tahap 3: Dokumen Persyaratan) */}
+                                            <div className="space-y-2.5 border-t pt-2.5">
                                                 <div className="flex items-center justify-between gap-2">
                                                     <div className="text-xs font-semibold">
-                                                        File Draf Akta Terunggah
+                                                        Preview File Tahap
+                                                        Sebelumnya (DP &amp;
+                                                        Dokumen)
                                                     </div>
                                                     <Badge
                                                         variant="secondary"
                                                         className="text-[10px]"
                                                     >
-                                                        {draftDocs.length} file
+                                                        {deedCase.payments
+                                                            .filter(
+                                                                (p) =>
+                                                                    p.bukti_path,
+                                                            )
+                                                            .length +
+                                                            nonDraftDocs.length}{' '}
+                                                        file
                                                     </Badge>
                                                 </div>
-                                                {draftDocs.length === 0 ? (
-                                                    <p className="rounded-md border border-dashed px-3 py-2.5 text-center text-[11px] text-muted-foreground">
-                                                        Unggah file draf akta
-                                                        (PDF, Word, ZIP, atau
-                                                        gambar) di form bawah
-                                                        untuk diajukan ke
-                                                        Notaris.
-                                                    </p>
-                                                ) : (
+
+                                                {/* File Bukti Pembayaran (Tahap 2) */}
+                                                {deedCase.payments.length >
+                                                    0 && (
                                                     <div className="space-y-1.5">
-                                                        {draftDocs.map((d) => {
-                                                            const canInlinePreview =
-                                                                Boolean(
-                                                                    d.file_path &&
-                                                                    (d.mime_type?.startsWith(
-                                                                        'image/',
-                                                                    ) ||
-                                                                        d.mime_type ===
-                                                                            'application/pdf'),
-                                                                );
-                                                            return (
+                                                        <div className="text-[11px] font-medium text-muted-foreground">
+                                                            Bukti Pembayaran DP
+                                                            / Termin (Tahap 2)
+                                                        </div>
+                                                        {deedCase.payments.map(
+                                                            (p) => (
+                                                                <div
+                                                                    key={p.id}
+                                                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/80 p-2 text-xs"
+                                                                >
+                                                                    <div className="min-w-0 flex-1">
+                                                                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                                                                            <span>
+                                                                                {
+                                                                                    p.no_inv
+                                                                                }
+                                                                            </span>
+                                                                            <PaymentBadge
+                                                                                status={
+                                                                                    p.status
+                                                                                }
+                                                                            />
+                                                                        </div>
+                                                                        <div className="truncate text-[11px] text-muted-foreground">
+                                                                            {formatRupiah(
+                                                                                p.jumlah,
+                                                                            )}{' '}
+                                                                            •{' '}
+                                                                            {
+                                                                                p.metode
+                                                                            }
+                                                                            {p.bukti_name
+                                                                                ? ` • ${p.bukti_name}`
+                                                                                : ''}
+                                                                        </div>
+                                                                    </div>
+                                                                    {p.bukti_path && (
+                                                                        <Button
+                                                                            type="button"
+                                                                            size="sm"
+                                                                            variant="outline"
+                                                                            className="h-7 px-2 text-[11px]"
+                                                                            onClick={() =>
+                                                                                openPreview(
+                                                                                    {
+                                                                                        title: `Bukti ${p.no_inv}`,
+                                                                                        url: paymentsRoute.proof(
+                                                                                            p.id,
+                                                                                        )
+                                                                                            .url,
+                                                                                        downloadUrl:
+                                                                                            paymentsRoute.proof(
+                                                                                                p.id,
+                                                                                                {
+                                                                                                    query: {
+                                                                                                        download: 1,
+                                                                                                    },
+                                                                                                },
+                                                                                            )
+                                                                                                .url,
+                                                                                        mime:
+                                                                                            p.bukti_mime ??
+                                                                                            null,
+                                                                                    },
+                                                                                )
+                                                                            }
+                                                                        >
+                                                                            <Eye className="mr-1 size-3" />
+                                                                            Lihat
+                                                                            Bukti
+                                                                        </Button>
+                                                                    )}
+                                                                </div>
+                                                            ),
+                                                        )}
+                                                    </div>
+                                                )}
+
+                                                {/* File Dokumen Persyaratan (Tahap 3) */}
+                                                <div className="space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="text-[11px] font-medium text-muted-foreground">
+                                                            Dokumen Persyaratan
+                                                            &amp; Susulan (Tahap
+                                                            3)
+                                                        </div>
+                                                        <Button
+                                                            type="button"
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="h-6 px-2 text-[11px]"
+                                                            onClick={
+                                                                addExtraDocRow
+                                                            }
+                                                        >
+                                                            <Plus className="mr-1 size-3" />
+                                                            Tambah Dokumen
+                                                        </Button>
+                                                    </div>
+                                                    {nonDraftDocs.length ===
+                                                    0 ? (
+                                                        <p className="rounded-md border border-dashed px-3 py-2 text-center text-[11px] text-muted-foreground">
+                                                            Belum ada dokumen
+                                                            persyaratan dari
+                                                            Tahap 3.
+                                                        </p>
+                                                    ) : (
+                                                        nonDraftDocs.map(
+                                                            (d) => (
                                                                 <div
                                                                     key={d.id}
                                                                     className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/80 p-2 text-xs"
@@ -1701,223 +1898,320 @@ export default function CasesShow({
                                                                             }
                                                                         </div>
                                                                         <div className="truncate text-[11px] text-muted-foreground">
-                                                                            {d.file_name ||
-                                                                                d.kategori}{' '}
+                                                                            {
+                                                                                d.kategori
+                                                                            }{' '}
                                                                             •{' '}
-                                                                            {formatDate(
-                                                                                d.created_at,
-                                                                            )}
+                                                                            {d.nomor_dokumen ||
+                                                                                'Tanpa nomor'}
+                                                                            {d.file_name
+                                                                                ? ` • ${d.file_name}`
+                                                                                : ''}
                                                                         </div>
                                                                     </div>
-                                                                    <div className="flex shrink-0 items-center gap-1.5">
-                                                                        {deedCase.draft_status ===
-                                                                            'approved' ||
-                                                                        d.is_verified ? (
-                                                                            <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                                ✓
-                                                                                Di-ACC
-                                                                            </Badge>
-                                                                        ) : deedCase.draft_status ===
-                                                                          'pending_approval' ? (
-                                                                            <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                                Menunggu
-                                                                                ACC
-                                                                            </Badge>
-                                                                        ) : (
-                                                                            <Badge
-                                                                                variant="outline"
-                                                                                className="text-[10px]"
-                                                                            >
-                                                                                Perlu
-                                                                                Revisi
-                                                                            </Badge>
-                                                                        )}
-                                                                        {d.file_path &&
-                                                                            canInlinePreview && (
-                                                                                <Button
-                                                                                    asChild
-                                                                                    size="sm"
-                                                                                    variant="outline"
-                                                                                    className="h-7 px-2 text-[11px]"
-                                                                                >
-                                                                                    <a
-                                                                                        href={
-                                                                                            documentsRoute.download(
-                                                                                                d.id,
-                                                                                            )
-                                                                                                .url
-                                                                                        }
-                                                                                        target="_blank"
-                                                                                        rel="noreferrer"
-                                                                                    >
-                                                                                        <Eye className="mr-1 size-3" />
-                                                                                        Lihat
-                                                                                    </a>
-                                                                                </Button>
-                                                                            )}
+                                                                    <div className="flex shrink-0 items-center gap-1">
                                                                         {d.file_path && (
                                                                             <Button
-                                                                                asChild
+                                                                                type="button"
                                                                                 size="sm"
                                                                                 variant="outline"
                                                                                 className="h-7 px-2 text-[11px]"
+                                                                                onClick={() =>
+                                                                                    openPreview(
+                                                                                        {
+                                                                                            title: d.nama,
+                                                                                            url: documentsRoute.download(
+                                                                                                d.id,
+                                                                                            )
+                                                                                                .url,
+                                                                                            downloadUrl:
+                                                                                                documentsRoute.download(
+                                                                                                    d.id,
+                                                                                                    {
+                                                                                                        query: {
+                                                                                                            download: 1,
+                                                                                                        },
+                                                                                                    },
+                                                                                                )
+                                                                                                    .url,
+                                                                                            mime:
+                                                                                                d.mime_type ??
+                                                                                                null,
+                                                                                        },
+                                                                                    )
+                                                                                }
                                                                             >
-                                                                                <a
-                                                                                    href={
-                                                                                        documentsRoute.download(
-                                                                                            d.id,
-                                                                                            {
-                                                                                                query: {
-                                                                                                    download: 1,
-                                                                                                },
-                                                                                            },
-                                                                                        )
-                                                                                            .url
-                                                                                    }
-                                                                                    download
-                                                                                >
-                                                                                    <Download className="mr-1 size-3" />
-                                                                                    Unduh
-                                                                                </a>
+                                                                                <Eye className="mr-1 size-3" />
+                                                                                Lihat
+                                                                                File
+                                                                            </Button>
+                                                                        )}
+                                                                        {(!d.is_verified ||
+                                                                            isNotaris) && (
+                                                                            <Button
+                                                                                type="button"
+                                                                                size="sm"
+                                                                                variant="ghost"
+                                                                                aria-label={`Hapus ${d.nama}`}
+                                                                                className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                                                                onClick={() =>
+                                                                                    setDeleteDocTarget(
+                                                                                        {
+                                                                                            id: d.id,
+                                                                                            nama: d.nama,
+                                                                                            label: 'dokumen',
+                                                                                        },
+                                                                                    )
+                                                                                }
+                                                                            >
+                                                                                <Trash2 className="size-3.5" />
                                                                             </Button>
                                                                         )}
                                                                     </div>
                                                                 </div>
-                                                            );
-                                                        })}
-                                                    </div>
-                                                )}
-                                            </div>
+                                                            ),
+                                                        )
+                                                    )}
 
-                                            {!isNotaris &&
-                                                deedCase.draft_status !==
-                                                    'approved' && (
-                                                    <form
-                                                        onSubmit={(e) =>
-                                                            handleStageDocSubmit(
-                                                                e,
-                                                                'draft',
-                                                            )
-                                                        }
-                                                        className="space-y-2.5 border-t pt-2.5"
-                                                    >
-                                                        <div className="text-xs font-semibold">
-                                                            Input &amp; Unggah
-                                                            Draf Akta
-                                                        </div>
-                                                        <div className="space-y-1">
-                                                            <Label className="text-xs">
-                                                                Nama Draf /
-                                                                Dokumen *
-                                                            </Label>
-                                                            <Input
-                                                                value={
-                                                                    stageDocForm
-                                                                        .data
-                                                                        .nama
-                                                                }
-                                                                onChange={(e) =>
-                                                                    stageDocForm.setData(
-                                                                        'nama',
-                                                                        e.target
-                                                                            .value,
-                                                                    )
-                                                                }
-                                                                disabled={
-                                                                    deedCase.draft_status ===
-                                                                    'pending_approval'
-                                                                }
-                                                                placeholder={`Draf ${deedCase.jenis_akta}`}
-                                                                required
-                                                            />
-                                                            <InputError
-                                                                message={
-                                                                    stageDocForm
-                                                                        .errors
-                                                                        .nama
-                                                                }
-                                                            />
-                                                        </div>
-                                                        <div className="space-y-1">
-                                                            <Label className="text-xs">
-                                                                Unggah File Draf
-                                                                (PDF, Word, ZIP,
-                                                                Gambar • Maks 2
-                                                                MB) *
-                                                            </Label>
-                                                            <Input
-                                                                type="file"
-                                                                accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,.webp"
-                                                                disabled={
-                                                                    deedCase.draft_status ===
-                                                                    'pending_approval'
-                                                                }
-                                                                onChange={(
-                                                                    e,
-                                                                ) => {
-                                                                    const f =
-                                                                        e.target
-                                                                            .files?.[0] ??
-                                                                        null;
-                                                                    if (
-                                                                        f &&
-                                                                        f.size >
-                                                                            maxBytes
-                                                                    ) {
-                                                                        setStageFileError(
-                                                                            `Ukuran file melebihi batas maksimal ${notarisConfig.maxFileKb / 1024} MB.`,
-                                                                        );
-                                                                        stageDocForm.setData(
-                                                                            'file',
-                                                                            null,
-                                                                        );
-                                                                        return;
+                                                    {extraDocRows.length > 0 && (
+                                                        <form
+                                                            onSubmit={
+                                                                handleBatchDocSubmit
+                                                            }
+                                                            className="space-y-2.5 rounded-lg border border-amber-500/20 bg-background/70 p-2.5"
+                                                        >
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <span className="text-[11px] font-semibold">
+                                                                    Input Dokumen
+                                                                    Persyaratan /
+                                                                    Susulan (
+                                                                    {
+                                                                        extraDocRows.length
+                                                                    }{' '}
+                                                                    baris)
+                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setExtraDocRows(
+                                                                            [],
+                                                                        )
                                                                     }
-                                                                    setStageFileError(
-                                                                        null,
-                                                                    );
-                                                                    stageDocForm.setData(
-                                                                        'file',
-                                                                        f,
-                                                                    );
-                                                                }}
-                                                                required={
-                                                                    deedCase.draft_status !==
-                                                                    'pending_approval'
-                                                                }
-                                                            />
-                                                            <InputError
-                                                                message={
-                                                                    stageFileError ??
-                                                                    stageDocForm
-                                                                        .errors
-                                                                        .file
-                                                                }
-                                                            />
+                                                                    className="text-[11px] text-muted-foreground underline hover:text-foreground"
+                                                                >
+                                                                    Tutup
+                                                                </button>
+                                                            </div>
+                                                            <div className="space-y-2.5">
+                                                                {extraDocRows.map(
+                                                                    (row, idx) => (
+                                                                        <div
+                                                                            key={
+                                                                                idx
+                                                                            }
+                                                                            className="space-y-2 rounded-lg border border-border/80 bg-card/60 p-2.5"
+                                                                        >
+                                                                            <div className="flex items-center justify-between gap-2">
+                                                                                <span className="text-[11px] font-medium text-muted-foreground">
+                                                                                    Dokumen{' '}
+                                                                                    #
+                                                                                    {idx +
+                                                                                        1}
+                                                                                </span>
+                                                                                <Button
+                                                                                    type="button"
+                                                                                    size="sm"
+                                                                                    variant="ghost"
+                                                                                    aria-label={`Hapus baris dokumen ${idx + 1}`}
+                                                                                    className="h-6 px-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                                                                    onClick={() =>
+                                                                                        removeExtraDocRow(
+                                                                                            idx,
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    <Trash2 className="size-3.5" />
+                                                                                </Button>
+                                                                            </div>
+                                                                        <div className="grid gap-2 sm:grid-cols-2">
+                                                                            <div className="space-y-1">
+                                                                                <Label className="text-xs">
+                                                                                    Kategori
+                                                                                </Label>
+                                                                                <select
+                                                                                    className="flex h-8 w-full rounded-lg border border-input bg-background px-2 text-xs"
+                                                                                    value={
+                                                                                        row.kategori
+                                                                                    }
+                                                                                    onChange={(
+                                                                                        e,
+                                                                                    ) =>
+                                                                                        updateExtraDocRow(
+                                                                                            idx,
+                                                                                            {
+                                                                                                kategori:
+                                                                                                    e
+                                                                                                        .target
+                                                                                                        .value,
+                                                                                            },
+                                                                                        )
+                                                                                    }
+                                                                                >
+                                                                                    {nonDraftCategories.map(
+                                                                                        (
+                                                                                            k,
+                                                                                        ) => (
+                                                                                            <option
+                                                                                                key={
+                                                                                                    k
+                                                                                                }
+                                                                                                value={
+                                                                                                    k
+                                                                                                }
+                                                                                            >
+                                                                                                {
+                                                                                                    k
+                                                                                                }
+                                                                                            </option>
+                                                                                        ),
+                                                                                    )}
+                                                                                </select>
+                                                                            </div>
+                                                                            <div className="space-y-1">
+                                                                                <Label className="text-xs">
+                                                                                    Nomor
+                                                                                    Dokumen
+                                                                                    (Opsional)
+                                                                                </Label>
+                                                                                <Input
+                                                                                    className="h-8 text-xs"
+                                                                                    value={
+                                                                                        row.nomor_dokumen
+                                                                                    }
+                                                                                    onChange={(
+                                                                                        e,
+                                                                                    ) =>
+                                                                                        updateExtraDocRow(
+                                                                                            idx,
+                                                                                            {
+                                                                                                nomor_dokumen:
+                                                                                                    e
+                                                                                                        .target
+                                                                                                        .value,
+                                                                                            },
+                                                                                        )
+                                                                                    }
+                                                                                    placeholder="Nomor KTP/NPWP/dll"
+                                                                                />
+                                                                            </div>
+                                                                        </div>
+                                                                        <div className="space-y-1">
+                                                                            <Label className="text-xs">
+                                                                                Nama
+                                                                                Dokumen
+                                                                                *
+                                                                            </Label>
+                                                                            <Input
+                                                                                className="h-8 text-xs"
+                                                                                value={
+                                                                                    row.nama
+                                                                                }
+                                                                                onChange={(
+                                                                                    e,
+                                                                                ) =>
+                                                                                    updateExtraDocRow(
+                                                                                        idx,
+                                                                                        {
+                                                                                            nama: e
+                                                                                                .target
+                                                                                                .value,
+                                                                                        },
+                                                                                    )
+                                                                                }
+                                                                                placeholder="Contoh: NPWP Direktur"
+                                                                                required
+                                                                            />
+                                                                        </div>
+                                                                        <div className="space-y-1">
+                                                                            <Label className="text-xs">
+                                                                                Unggah
+                                                                                File
+                                                                                (Maks
+                                                                                2
+                                                                                MB)
+                                                                                *
+                                                                            </Label>
+                                                                            <Input
+                                                                                type="file"
+                                                                                className="h-8 text-xs"
+                                                                                accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,.webp"
+                                                                                onChange={(
+                                                                                    e,
+                                                                                ) => {
+                                                                                    const f =
+                                                                                        e
+                                                                                            .target
+                                                                                            .files?.[0] ??
+                                                                                        null;
+                                                                                    if (
+                                                                                        f &&
+                                                                                        f.size >
+                                                                                            maxBytes
+                                                                                    ) {
+                                                                                        updateExtraDocRow(
+                                                                                            idx,
+                                                                                            {
+                                                                                                file: null,
+                                                                                                error: `Ukuran file melebihi batas maksimal ${notarisConfig.maxFileKb / 1024} MB.`,
+                                                                                            },
+                                                                                        );
+                                                                                        return;
+                                                                                    }
+                                                                                    updateExtraDocRow(
+                                                                                        idx,
+                                                                                        {
+                                                                                            file: f,
+                                                                                            error: null,
+                                                                                        },
+                                                                                    );
+                                                                                }}
+                                                                                required
+                                                                            />
+                                                                            <InputError
+                                                                                message={
+                                                                                    row.error ??
+                                                                                    undefined
+                                                                                }
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                ),
+                                                            )}
                                                         </div>
                                                         <Button
                                                             type="submit"
                                                             size="sm"
                                                             className="w-full"
                                                             disabled={
-                                                                stageDocForm.processing ||
-                                                                Boolean(
-                                                                    stageFileError,
-                                                                ) ||
-                                                                deedCase.draft_status ===
-                                                                    'pending_approval'
+                                                                batchDocBusy ||
+                                                                extraDocRows.some(
+                                                                    (r) =>
+                                                                        Boolean(
+                                                                            r.error,
+                                                                        ) ||
+                                                                        !r.file,
+                                                                )
                                                             }
                                                         >
                                                             <FileUp className="mr-1.5 size-3.5" />
-                                                            {stageDocForm.processing
-                                                                ? 'Mengunggah…'
-                                                                : deedCase.draft_status ===
-                                                                    'pending_approval'
-                                                                  ? 'Menunggu ACC Notaris…'
-                                                                  : 'Simpan & Ajukan ACC Draf ke Notaris'}
+                                                            {batchDocBusy
+                                                                ? 'Menyimpan…'
+                                                                : `Simpan Semua Dokumen (${extraDocRows.length})`}
                                                         </Button>
                                                     </form>
-                                                )}
+                                                    )}
+                                                </div>
+                                            </div>
                                         </div>
                                     )}
 
@@ -2231,24 +2525,37 @@ export default function CasesShow({
                                                             </div>
                                                             {d.file_path && (
                                                                 <Button
-                                                                    asChild
+                                                                    type="button"
                                                                     size="sm"
                                                                     variant="outline"
                                                                     className="h-7 px-2 text-[11px]"
+                                                                    onClick={() =>
+                                                                        openPreview(
+                                                                            {
+                                                                                title: d.nama,
+                                                                                url: documentsRoute.download(
+                                                                                    d.id,
+                                                                                )
+                                                                                    .url,
+                                                                                downloadUrl:
+                                                                                    documentsRoute.download(
+                                                                                        d.id,
+                                                                                        {
+                                                                                            query: {
+                                                                                                download: 1,
+                                                                                            },
+                                                                                        },
+                                                                                    )
+                                                                                        .url,
+                                                                                mime:
+                                                                                    d.mime_type ??
+                                                                                    null,
+                                                                            },
+                                                                        )
+                                                                    }
                                                                 >
-                                                                    <a
-                                                                        href={
-                                                                            documentsRoute.download(
-                                                                                d.id,
-                                                                            )
-                                                                                .url
-                                                                        }
-                                                                        target="_blank"
-                                                                        rel="noreferrer"
-                                                                    >
-                                                                        <Eye className="mr-1 size-3" />
-                                                                        Lihat
-                                                                    </a>
+                                                                    <Eye className="mr-1 size-3" />
+                                                                    Lihat
                                                                 </Button>
                                                             )}
                                                         </div>
@@ -2434,6 +2741,231 @@ export default function CasesShow({
                                                     (Opsional)
                                                 </Button>
                                             )}
+
+                                            {/* File & Input Draf Akta (Dipindahkan ke Tahap 6: Penerbitan Akta & SK AHU) */}
+                                            <div className="space-y-2 border-t pt-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="text-xs font-semibold">
+                                                        File Draf Akta Terunggah
+                                                    </div>
+                                                    <Badge
+                                                        variant="secondary"
+                                                        className="text-[10px]"
+                                                    >
+                                                        {draftDocs.length} file
+                                                    </Badge>
+                                                </div>
+                                                {draftDocs.length > 0 && (
+                                                    <div className="space-y-1.5">
+                                                        {draftDocs.map((d) => (
+                                                            <div
+                                                                key={d.id}
+                                                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/80 p-2 text-xs"
+                                                            >
+                                                                <div className="min-w-0 flex-1">
+                                                                    <div className="truncate font-semibold">
+                                                                        {d.nama}
+                                                                    </div>
+                                                                    <div className="truncate text-[11px] text-muted-foreground">
+                                                                        {d.file_name ||
+                                                                            d.kategori}{' '}
+                                                                        •{' '}
+                                                                        {formatDate(
+                                                                            d.created_at,
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                                <div className="flex shrink-0 items-center gap-1">
+                                                                    {d.file_path && (
+                                                                        <Button
+                                                                            type="button"
+                                                                            size="sm"
+                                                                            variant="outline"
+                                                                            className="h-7 px-2 text-[11px]"
+                                                                            onClick={() =>
+                                                                                openPreview(
+                                                                                    {
+                                                                                        title: d.nama,
+                                                                                        url: documentsRoute.download(
+                                                                                            d.id,
+                                                                                        )
+                                                                                            .url,
+                                                                                        downloadUrl:
+                                                                                            documentsRoute.download(
+                                                                                                d.id,
+                                                                                                {
+                                                                                                    query: {
+                                                                                                        download: 1,
+                                                                                                    },
+                                                                                                },
+                                                                                            )
+                                                                                                .url,
+                                                                                        mime:
+                                                                                            d.mime_type ??
+                                                                                            null,
+                                                                                    },
+                                                                                )
+                                                                            }
+                                                                        >
+                                                                            <Eye className="mr-1 size-3" />
+                                                                            Lihat
+                                                                        </Button>
+                                                                    )}
+                                                                    {d.file_path && (
+                                                                        <Button
+                                                                            asChild
+                                                                            size="sm"
+                                                                            variant="outline"
+                                                                            className="h-7 px-2 text-[11px]"
+                                                                        >
+                                                                            <a
+                                                                                href={
+                                                                                    documentsRoute.download(
+                                                                                        d.id,
+                                                                                        {
+                                                                                            query: {
+                                                                                                download: 1,
+                                                                                            },
+                                                                                        },
+                                                                                    )
+                                                                                        .url
+                                                                                }
+                                                                                download
+                                                                            >
+                                                                                <Download className="mr-1 size-3" />
+                                                                                Unduh
+                                                                            </a>
+                                                                        </Button>
+                                                                    )}
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant="ghost"
+                                                                        aria-label={`Hapus ${d.nama}`}
+                                                                        className="h-7 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                                                        onClick={() =>
+                                                                            setDeleteDocTarget(
+                                                                                {
+                                                                                    id: d.id,
+                                                                                    nama: d.nama,
+                                                                                    label: 'file draf',
+                                                                                },
+                                                                            )
+                                                                        }
+                                                                    >
+                                                                        <Trash2 className="size-3.5" />
+                                                                    </Button>
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                <form
+                                                    onSubmit={(e) =>
+                                                        handleStageDocSubmit(
+                                                            e,
+                                                            'draft_stage6',
+                                                        )
+                                                    }
+                                                    className="space-y-2 border-t pt-2.5"
+                                                >
+                                                    <div className="text-xs font-semibold">
+                                                        Input &amp; Unggah Draf
+                                                        Akta
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <Label className="text-xs">
+                                                            Nama Draf / Dokumen
+                                                            *
+                                                        </Label>
+                                                        <Input
+                                                            value={
+                                                                stageDocForm
+                                                                    .data.nama
+                                                            }
+                                                            onChange={(e) =>
+                                                                stageDocForm.setData(
+                                                                    'nama',
+                                                                    e.target
+                                                                        .value,
+                                                                )
+                                                            }
+                                                            placeholder={`Draf ${deedCase.jenis_akta}`}
+                                                            required
+                                                        />
+                                                        <InputError
+                                                            message={
+                                                                stageDocForm
+                                                                    .errors.nama
+                                                            }
+                                                        />
+                                                    </div>
+                                                    <div className="space-y-1">
+                                                        <Label className="text-xs">
+                                                            Unggah File Draf
+                                                            (PDF, Word, ZIP,
+                                                            Gambar • Maks 2 MB)
+                                                            *
+                                                        </Label>
+                                                        <Input
+                                                            type="file"
+                                                            accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,.webp"
+                                                            onChange={(e) => {
+                                                                const f =
+                                                                    e.target
+                                                                        .files?.[0] ??
+                                                                    null;
+                                                                if (
+                                                                    f &&
+                                                                    f.size >
+                                                                        maxBytes
+                                                                ) {
+                                                                    setStageFileError(
+                                                                        `Ukuran file melebihi batas maksimal ${notarisConfig.maxFileKb / 1024} MB.`,
+                                                                    );
+                                                                    stageDocForm.setData(
+                                                                        'file',
+                                                                        null,
+                                                                    );
+                                                                    return;
+                                                                }
+                                                                setStageFileError(
+                                                                    null,
+                                                                );
+                                                                stageDocForm.setData(
+                                                                    'file',
+                                                                    f,
+                                                                );
+                                                            }}
+                                                            required
+                                                        />
+                                                        <InputError
+                                                            message={
+                                                                stageFileError ??
+                                                                stageDocForm
+                                                                    .errors.file
+                                                            }
+                                                        />
+                                                    </div>
+                                                    <Button
+                                                        type="submit"
+                                                        size="sm"
+                                                        className="w-full"
+                                                        disabled={
+                                                            stageDocForm.processing ||
+                                                            Boolean(
+                                                                stageFileError,
+                                                            )
+                                                        }
+                                                    >
+                                                        <FileUp className="mr-1.5 size-3.5" />
+                                                        {stageDocForm.processing
+                                                            ? 'Mengunggah…'
+                                                            : 'Simpan Draf Akta'}
+                                                    </Button>
+                                                </form>
+                                            </div>
                                         </div>
                                     )}
 
@@ -2713,21 +3245,32 @@ export default function CasesShow({
                                             </Badge>
                                             {d.file_path && (
                                                 <Button
-                                                    asChild
+                                                    type="button"
                                                     size="sm"
                                                     variant="outline"
-                                                >
-                                                    <a
-                                                        href={
-                                                            documentsRoute.download(
+                                                    onClick={() =>
+                                                        openPreview({
+                                                            title: d.nama,
+                                                            url: documentsRoute.download(
                                                                 d.id,
-                                                            ).url
-                                                        }
-                                                        target="_blank"
-                                                        rel="noreferrer"
-                                                    >
-                                                        Lihat File
-                                                    </a>
+                                                            ).url,
+                                                            downloadUrl:
+                                                                documentsRoute.download(
+                                                                    d.id,
+                                                                    {
+                                                                        query: {
+                                                                            download: 1,
+                                                                        },
+                                                                    },
+                                                                ).url,
+                                                            mime:
+                                                                d.mime_type ??
+                                                                null,
+                                                        })
+                                                    }
+                                                >
+                                                    <Eye className="mr-1 size-3.5" />
+                                                    Lihat File
                                                 </Button>
                                             )}
                                         </div>
@@ -2784,21 +3327,32 @@ export default function CasesShow({
                                             <PaymentBadge status={p.status} />
                                             {p.bukti_path && (
                                                 <Button
-                                                    asChild
+                                                    type="button"
                                                     size="sm"
                                                     variant="outline"
-                                                >
-                                                    <a
-                                                        href={
-                                                            paymentsRoute.proof(
+                                                    onClick={() =>
+                                                        openPreview({
+                                                            title: `Bukti ${p.no_inv}`,
+                                                            url: paymentsRoute.proof(
                                                                 p.id,
-                                                            ).url
-                                                        }
-                                                        target="_blank"
-                                                        rel="noreferrer"
-                                                    >
-                                                        Bukti
-                                                    </a>
+                                                            ).url,
+                                                            downloadUrl:
+                                                                paymentsRoute.proof(
+                                                                    p.id,
+                                                                    {
+                                                                        query: {
+                                                                            download: 1,
+                                                                        },
+                                                                    },
+                                                                ).url,
+                                                            mime:
+                                                                p.bukti_mime ??
+                                                                null,
+                                                        })
+                                                    }
+                                                >
+                                                    <Eye className="mr-1 size-3.5" />
+                                                    Bukti
                                                 </Button>
                                             )}
                                             {isNotaris &&
@@ -2806,13 +3360,11 @@ export default function CasesShow({
                                                     <Button
                                                         size="sm"
                                                         onClick={() =>
-                                                            router.post(
-                                                                paymentsRoute.confirm(
-                                                                    p.id,
-                                                                ).url,
-                                                                {},
+                                                            setConfirmPaymentTarget(
                                                                 {
-                                                                    preserveScroll: true,
+                                                                    id: p.id,
+                                                                    no_inv: p.no_inv,
+                                                                    jumlah: p.jumlah,
                                                                 },
                                                             )
                                                         }
@@ -2820,6 +3372,30 @@ export default function CasesShow({
                                                         ACC Lunas
                                                     </Button>
                                                 )}
+                                            {(isNotaris ||
+                                                p.status === 'belum' ||
+                                                p.status === 'ditolak') && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="size-8 border-destructive/30 bg-destructive/10 p-0 text-destructive hover:border-destructive hover:bg-destructive hover:text-destructive-foreground"
+                                                    onClick={() =>
+                                                        setDeletePaymentTarget({
+                                                            id: p.id,
+                                                            no_inv: p.no_inv,
+                                                            jumlah: p.jumlah,
+                                                        })
+                                                    }
+                                                    title="Hapus Termin"
+                                                    aria-label={`Hapus termin ${p.no_inv}`}
+                                                >
+                                                    <Trash2
+                                                        className="size-3.5"
+                                                        aria-hidden="true"
+                                                    />
+                                                </Button>
+                                            )}
                                         </div>
                                     </div>
                                 ))}
@@ -3047,25 +3623,31 @@ export default function CasesShow({
                             ? 'Kembalikan ke Tahap Sebelumnya'
                             : dialogMode === 'revision'
                               ? 'Minta Revisi Draf Akta'
-                              : dialogMode === 'reject_doc'
-                                ? 'Tolak Verifikasi Dokumen'
-                                : 'Hapus Berkas Akta'
+                              : dialogMode === 'approve_draft'
+                                ? 'Setujui Draf Akta'
+                                : dialogMode === 'reject_doc'
+                                  ? 'Tolak Verifikasi Dokumen'
+                                  : 'Hapus Berkas Akta'
                 }
                 description={
                     dialogMode === 'delete'
                         ? `Yakin ingin menghapus berkas ${deedCase.nomor} secara permanen?`
-                        : dialogMode === 'skip'
-                          ? 'Khusus akta non-badan usaha. Wajib menyertakan alasan melewati tahap ini.'
-                          : dialogMode === 'reject_doc'
-                            ? 'Wajib mengisi catatan penolakan agar Staf dapat melengkapi/memperbaiki dokumen.'
-                            : 'Tambahkan catatan untuk riwayat tahapan berkas.'
+                        : dialogMode === 'approve_draft'
+                          ? `Yakin ingin menyetujui draf akta untuk berkas ${deedCase.nomor}? Setelah disetujui, proses dapat dilanjutkan ke tahap berikutnya.`
+                          : dialogMode === 'skip'
+                            ? 'Khusus akta non-badan usaha. Wajib menyertakan alasan melewati tahap ini.'
+                            : dialogMode === 'reject_doc'
+                              ? 'Wajib mengisi catatan penolakan agar Staf dapat melengkapi/memperbaiki dokumen.'
+                              : 'Tambahkan catatan untuk riwayat tahapan berkas.'
                 }
                 confirmLabel={
                     dialogMode === 'delete'
                         ? 'Hapus Permanen'
-                        : dialogMode === 'reject_doc'
-                          ? 'Tolak dengan Catatan'
-                          : 'Konfirmasi'
+                        : dialogMode === 'approve_draft'
+                          ? 'Ya, Setujui Draf'
+                          : dialogMode === 'reject_doc'
+                            ? 'Tolak dengan Catatan'
+                            : 'Konfirmasi'
                 }
                 confirmVariant={
                     dialogMode === 'delete' ||
@@ -3074,7 +3656,9 @@ export default function CasesShow({
                         ? 'destructive'
                         : 'default'
                 }
-                showNote={dialogMode !== 'delete'}
+                showNote={
+                    dialogMode !== 'delete' && dialogMode !== 'approve_draft'
+                }
                 requireNote={
                     dialogMode === 'skip' ||
                     dialogMode === 'revert' ||
@@ -3083,6 +3667,58 @@ export default function CasesShow({
                 }
                 processing={actionBusy}
                 onConfirm={handleDialogConfirm}
+            />
+
+            <ConfirmNoteDialog
+                open={deleteDocTarget !== null}
+                onOpenChange={(open) => !open && setDeleteDocTarget(null)}
+                title={`Hapus ${deleteDocTarget?.label === 'file draf' ? 'File Draf' : 'Dokumen'}`}
+                description={
+                    deleteDocTarget
+                        ? `Yakin ingin menghapus ${deleteDocTarget.label} "${deleteDocTarget.nama}" secara permanen?`
+                        : ''
+                }
+                confirmLabel="Hapus Permanen"
+                confirmVariant="destructive"
+                showNote={false}
+                processing={actionBusy}
+                onConfirm={handleDeleteDocConfirm}
+            />
+
+            <ConfirmNoteDialog
+                open={confirmPaymentTarget !== null}
+                onOpenChange={(open) => !open && setConfirmPaymentTarget(null)}
+                title="Konfirmasi ACC Pembayaran"
+                description={
+                    confirmPaymentTarget
+                        ? `Yakin ingin menyetujui (ACC Lunas) pembayaran ${confirmPaymentTarget.no_inv} senilai ${formatRupiah(confirmPaymentTarget.jumlah)}?`
+                        : ''
+                }
+                confirmLabel="Ya, ACC Lunas"
+                showNote={false}
+                processing={actionBusy}
+                onConfirm={handleConfirmPayment}
+            />
+
+            <ConfirmNoteDialog
+                open={deletePaymentTarget !== null}
+                onOpenChange={(open) => !open && setDeletePaymentTarget(null)}
+                title="Hapus Termin Pembayaran"
+                description={
+                    deletePaymentTarget
+                        ? `Yakin ingin menghapus termin ${deletePaymentTarget.no_inv} senilai ${formatRupiah(deletePaymentTarget.jumlah)} secara permanen?`
+                        : ''
+                }
+                confirmLabel="Hapus Permanen"
+                confirmVariant="destructive"
+                showNote={false}
+                processing={actionBusy}
+                onConfirm={handleDeletePayment}
+            />
+
+            <FilePreviewDialog
+                file={previewFile}
+                onClose={() => setPreviewFile(null)}
             />
         </AppLayout>
     );

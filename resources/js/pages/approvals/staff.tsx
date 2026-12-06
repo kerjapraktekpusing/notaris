@@ -121,11 +121,30 @@ type PreviewPayload = {
     mime: string | null;
 };
 
+type StaffAwaitingCaseItem = {
+    id: number;
+    nomor: string;
+    jenis_akta: string;
+    is_badan_usaha?: boolean;
+    client_name: string;
+    current_stage: string;
+    current_stage_order: number;
+    current_stage_label: string;
+    biaya: number;
+    terbayar: number;
+    tanggal_ttd_minuta?: string | null;
+    nomor_akta?: string | null;
+    nomor_sk_ahu?: string | null;
+    nib_perusahaan?: string | null;
+    has_pending_payment?: boolean;
+};
+
 export default function StaffApprovals({
     payments,
     documents,
     drafts,
     docApprovals = [],
+    awaitingNotarisCases = [],
     clients,
     cases,
 }: {
@@ -133,6 +152,7 @@ export default function StaffApprovals({
     documents: StaffDocumentItem[];
     drafts: StaffDraftItem[];
     docApprovals?: StaffDocApprovalItem[];
+    awaitingNotarisCases?: StaffAwaitingCaseItem[];
     clients: { id: number; label: string }[];
     cases: { id: number; client_id: number; label: string }[];
 }) {
@@ -272,7 +292,8 @@ export default function StaffApprovals({
         payments.length +
         documents.length +
         drafts.length +
-        docApprovals.length;
+        docApprovals.length +
+        awaitingNotarisCases.length;
     const waitingCount = Math.max(0, totalItems - attentionCount);
 
     const visiblePayments = payments.filter((p) =>
@@ -303,11 +324,14 @@ export default function StaffApprovals({
               ? dr.draft_status === 'revision_requested'
               : dr.draft_status !== 'revision_requested',
     );
+    const visibleAwaitingCases =
+        queueFilter === 'attention' ? [] : awaitingNotarisCases;
     const visibleCount =
         visiblePayments.length +
         visibleDocuments.length +
         visibleDocApprovals.length +
-        visibleDrafts.length;
+        visibleDrafts.length +
+        visibleAwaitingCases.length;
 
     const selectCls =
         'flex h-9 w-full rounded-xl border border-input bg-background/85 px-3 py-1 text-sm text-foreground shadow-xs transition-[color,box-shadow,border-color] focus-visible:border-amber-500/60 focus-visible:ring-2 focus-visible:ring-amber-500/20 focus-visible:outline-none';
@@ -737,8 +761,8 @@ export default function StaffApprovals({
                                         </div>
                                         <div className="min-w-0 flex-1 space-y-1">
                                             <div className="font-semibold text-foreground">
-                                                Draf Akta {dr.nomor} —{' '}
-                                                {dr.jenis_akta}
+                                                Verifikasi I (Pra-Minuta){' '}
+                                                {dr.nomor} — {dr.jenis_akta}
                                             </div>
                                             <div className="text-xs text-muted-foreground">
                                                 Klien: {dr.client_name}
@@ -815,6 +839,80 @@ export default function StaffApprovals({
                                         >
                                             <X className="mr-1 size-3.5" />{' '}
                                             Batalkan
+                                        </Button>
+                                    </div>
+                                </div>
+                            ))}
+                            {visibleAwaitingCases.map((c) => (
+                                <div
+                                    key={`final-${c.id}`}
+                                    className="flex flex-col gap-3 p-4 transition-colors hover:bg-amber-500/5 sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                                        <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
+                                            <FileCheck2 className="size-5" />
+                                        </div>
+                                        <div className="min-w-0 flex-1 space-y-1">
+                                            <div className="font-semibold text-foreground">
+                                                Verifikasi II (Finalisasi){' '}
+                                                {c.nomor} — {c.jenis_akta}
+                                            </div>
+                                            <div className="text-xs text-muted-foreground">
+                                                Klien: {c.client_name} •
+                                                Terbayar{' '}
+                                                {formatRupiah(c.terbayar)} /{' '}
+                                                {formatRupiah(c.biaya)}
+                                                {c.has_pending_payment
+                                                    ? ' • Ada bukti pelunasan menunggu ACC'
+                                                    : ''}
+                                            </div>
+                                            <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                                                <span>
+                                                    TTD Minuta:{' '}
+                                                    {c.tanggal_ttd_minuta
+                                                        ? formatDate(
+                                                              c.tanggal_ttd_minuta,
+                                                          )
+                                                        : '-'}
+                                                </span>
+                                                <span>
+                                                    No. Akta:{' '}
+                                                    {c.nomor_akta || '-'}
+                                                </span>
+                                                {c.is_badan_usaha && (
+                                                    <>
+                                                        <span>
+                                                            SK AHU:{' '}
+                                                            {c.nomor_sk_ahu ||
+                                                                '-'}
+                                                        </span>
+                                                        <span>
+                                                            NIB:{' '}
+                                                            {c.nib_perusahaan ||
+                                                                '-'}
+                                                        </span>
+                                                    </>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <StageBadge
+                                            order={c.current_stage_order}
+                                            label={c.current_stage_label}
+                                        />
+                                        <Badge variant="secondary">
+                                            Menunggu Verifikasi II Notaris
+                                        </Badge>
+                                        <Button
+                                            asChild
+                                            size="sm"
+                                            variant="outline"
+                                        >
+                                            <Link href={casesRoute.show(c.id)}>
+                                                <Eye className="mr-1 size-3.5" />{' '}
+                                                Buka Berkas
+                                            </Link>
                                         </Button>
                                     </div>
                                 </div>

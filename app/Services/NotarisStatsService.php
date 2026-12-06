@@ -44,26 +44,17 @@ class NotarisStatsService
             if ($isNotaris) {
                 $row = DB::selectOne(
                     'SELECT
-                        (SELECT COUNT(*) FROM payments WHERE status = ?) +
+                        (SELECT COUNT(*) FROM payments p
+                            INNER JOIN deed_cases dc ON dc.id = p.deed_case_id
+                            WHERE p.status = ? AND dc.current_stage = ?) +
                         (SELECT COUNT(*) FROM deed_cases WHERE draft_status = ?) +
-                        (SELECT COUNT(*) FROM deed_cases WHERE doc_approval_status = ?) +
-                        (SELECT COUNT(*) FROM deed_cases WHERE is_completed = false AND current_stage IN (?, ?)) +
-                        (SELECT COUNT(*) FROM documents d WHERE d.is_verified = false AND d.is_rejected = false
-                            AND NOT EXISTS (
-                                SELECT 1 FROM deed_cases dc WHERE dc.id = d.deed_case_id
-                                AND (dc.doc_approval_status IN (?, ?) OR dc.draft_status IN (?, ?))
-                            )
-                        ) AS total',
+                        (SELECT COUNT(*) FROM deed_cases WHERE is_completed = ? AND current_stage = ?) AS total',
                     [
                         PaymentStatus::MENUNGGU->value,
-                        DraftStatus::PENDING_APPROVAL->value,
-                        'pending_approval',
-                        DeedStage::PENANDATANGANAN_MINUTA->value,
                         DeedStage::PELUNASAN_BIAYA->value,
-                        'pending_approval',
-                        'rejected',
                         DraftStatus::PENDING_APPROVAL->value,
-                        DraftStatus::REVISION_REQUESTED->value,
+                        false,
+                        DeedStage::PELUNASAN_BIAYA->value,
                     ],
                 );
 
@@ -72,26 +63,21 @@ class NotarisStatsService
 
             $row = DB::selectOne(
                 'SELECT
-                    (SELECT COUNT(*) FROM payments WHERE status IN (?, ?)) +
+                    (SELECT COUNT(*) FROM payments p
+                        LEFT JOIN deed_cases dc ON dc.id = p.deed_case_id
+                        WHERE p.status = ? OR (p.status = ? AND dc.current_stage = ?)) +
                     (SELECT COUNT(*) FROM deed_cases WHERE draft_status IN (?, ?)) +
-                    (SELECT COUNT(*) FROM deed_cases WHERE doc_approval_status IN (?, ?)) +
-                    (SELECT COUNT(*) FROM documents d WHERE d.is_verified = false
-                        AND NOT EXISTS (
-                            SELECT 1 FROM deed_cases dc WHERE dc.id = d.deed_case_id
-                            AND (dc.doc_approval_status IN (?, ?) OR dc.draft_status IN (?, ?))
-                        )
-                    ) AS total',
+                    (SELECT COUNT(*) FROM deed_cases WHERE is_completed = ? AND current_stage = ?) +
+                    (SELECT COUNT(*) FROM documents WHERE is_rejected = ?) AS total',
                 [
-                    PaymentStatus::MENUNGGU->value,
                     PaymentStatus::DITOLAK->value,
+                    PaymentStatus::MENUNGGU->value,
+                    DeedStage::PELUNASAN_BIAYA->value,
                     DraftStatus::PENDING_APPROVAL->value,
                     DraftStatus::REVISION_REQUESTED->value,
-                    'pending_approval',
-                    'rejected',
-                    'pending_approval',
-                    'rejected',
-                    DraftStatus::PENDING_APPROVAL->value,
-                    DraftStatus::REVISION_REQUESTED->value,
+                    false,
+                    DeedStage::PELUNASAN_BIAYA->value,
+                    true,
                 ],
             );
 
@@ -120,15 +106,8 @@ class NotarisStatsService
                     (SELECT SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) FROM payments) AS lunas_count,
                     (SELECT COALESCE(SUM(CASE WHEN status IN (?, ?) THEN jumlah ELSE 0 END), 0) FROM payments) AS receivable_amount,
                     (SELECT SUM(CASE WHEN status IN (?, ?) THEN 1 ELSE 0 END) FROM payments) AS unpaid_count,
-                    (SELECT SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) FROM payments) AS pending_payments,
-                    (SELECT COUNT(*) FROM deed_cases WHERE doc_approval_status = ?) AS pending_doc_approvals,
-                    (SELECT COUNT(*) FROM deed_cases WHERE is_completed = false AND current_stage IN (?, ?)) AS awaiting_notaris,
-                    (SELECT COUNT(*) FROM documents d WHERE d.is_verified = false AND d.is_rejected = false
-                        AND NOT EXISTS (
-                            SELECT 1 FROM deed_cases dc WHERE dc.id = d.deed_case_id
-                            AND (dc.doc_approval_status IN (?, ?) OR dc.draft_status IN (?, ?))
-                        )
-                    ) AS pending_docs",
+                    (SELECT COUNT(*) FROM payments p INNER JOIN deed_cases dc ON dc.id = p.deed_case_id WHERE p.status = ? AND dc.current_stage = ?) AS pending_payments,
+                    (SELECT COUNT(*) FROM deed_cases WHERE is_completed = false AND current_stage = ?) AS awaiting_notaris",
                 [
                     DraftStatus::PENDING_APPROVAL->value,
                     PaymentStatus::LUNAS->value,
@@ -138,13 +117,8 @@ class NotarisStatsService
                     PaymentStatus::BELUM->value,
                     PaymentStatus::MENUNGGU->value,
                     PaymentStatus::MENUNGGU->value,
-                    'pending_approval',
-                    DeedStage::PENANDATANGANAN_MINUTA->value,
                     DeedStage::PELUNASAN_BIAYA->value,
-                    'pending_approval',
-                    'rejected',
-                    DraftStatus::PENDING_APPROVAL->value,
-                    DraftStatus::REVISION_REQUESTED->value,
+                    DeedStage::PELUNASAN_BIAYA->value,
                 ],
             );
 
@@ -163,7 +137,6 @@ class NotarisStatsService
 
             $pendingPayments = (int) ($agg->pending_payments ?? 0);
             $pendingDrafts = (int) ($agg->pending_drafts ?? 0);
-            $pendingDocs = (int) ($agg->pending_docs ?? 0) + (int) ($agg->pending_doc_approvals ?? 0);
             $awaitingNotaris = (int) ($agg->awaiting_notaris ?? 0);
 
             return [
@@ -179,10 +152,10 @@ class NotarisStatsService
                 ],
                 'stageDistribution' => $stageDistribution,
                 'pendingSummary' => [
-                    'total' => $pendingPayments + $pendingDrafts + $pendingDocs + $awaitingNotaris,
+                    'total' => $pendingPayments + $pendingDrafts + $awaitingNotaris,
                     'payments' => $pendingPayments,
                     'drafts' => $pendingDrafts,
-                    'documents' => $pendingDocs,
+                    'documents' => 0,
                     'awaiting_notaris' => $awaitingNotaris,
                 ],
             ];

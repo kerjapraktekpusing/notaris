@@ -22,8 +22,8 @@ export default function Welcome() {
         {
             step: '01',
             icon: FileCheck2,
-            title: '10 Tahap Akta',
-            desc: 'Pantau progres berkas akta secara real-time dari awal hingga selesai.',
+            title: 'Monitoring Tahapan Akta',
+            desc: 'Setiap tahapan tercatat dan terlihat statusnya, sehingga progres akta klien mudah dipantau kapan saja.',
         },
         {
             step: '02',
@@ -134,21 +134,20 @@ export default function Welcome() {
                         <div className="flex max-w-3xl flex-col items-center gap-[clamp(0.5rem,1.4vh,1rem)]">
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3.5 py-1 text-[10px] font-semibold tracking-[0.18em] text-amber-800 uppercase backdrop-blur-xs sm:text-[11px] dark:text-amber-300">
                                 <Sparkles className="size-3 text-amber-600 dark:text-amber-400" />
-                                Kantor Notaris &amp; PPAT
+                                Sistem Informasi Kantor Notaris
                             </span>
 
                             <h1 className="font-serif text-[clamp(1.65rem,3.6vw,3.35rem)] leading-[1.1] font-bold tracking-tight text-foreground">
-                                Kendali Terpadu Proses Akta,{' '}
+                                Data Klien Terpusat,{' '}
                                 <span className="bg-gradient-to-r from-amber-700 via-amber-500 to-yellow-600 bg-clip-text text-transparent dark:from-amber-200 dark:via-amber-400 dark:to-amber-500">
-                                    Persetujuan &amp; Arsip Digital
+                                    Progres Akta Terpantau
                                 </span>
                             </h1>
 
                             <p className="max-w-2xl text-[clamp(0.82rem,1.1vw,0.98rem)] leading-relaxed text-muted-foreground">
-                                Platform operasional kantor notaris untuk
-                                memantau 10 tahapan akta, verifikasi kelengkapan
-                                berkas, pencatatan termin pembayaran, hingga
-                                pengarsipan resmi.
+                                Kelola biodata, manajemen dokumen, dan
+                                monitoring status akta setiap klien dalam satu
+                                sistem yang tertata.
                             </p>
                         </div>
 
@@ -183,8 +182,8 @@ export default function Welcome() {
                     </div>
 
                     <footer className="shrink-0 pt-2 text-[11px] text-muted-foreground sm:text-xs">
-                        Notaris Suite • Kantor Notaris &amp; PPAT Nurul Huda
-                        Nelson, S.H., M.Kn.
+                        Notaris Suite • Kantor Notaris Nurul Huda Nelson,
+                        S.H., M.Kn.
                     </footer>
                 </main>
             </div>

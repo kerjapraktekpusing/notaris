@@ -2,6 +2,10 @@ import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { Download, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { CurrencyInput } from '@/components/notaris/currency-input';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { SearchInput } from '@/components/notaris/search-input';
 import { StageBadge } from '@/components/notaris/stage-badge';
 import { Badge } from '@/components/ui/badge';
@@ -49,17 +53,19 @@ export default function CasesIndex({
     clients,
     filters,
 }: {
-    cases: CaseRow[];
+    cases: PaginatedData<CaseRow>;
     clients: { id: number; kode: string; label: string }[];
-    filters: { search: string; stage: string };
+    filters: { search: string; stage: string; per_page?: number };
 }) {
     const { auth, notarisConfig } = usePage<{
         auth: Auth;
         notarisConfig: NotarisConfig;
     }>().props;
 
+    const caseList = cases.data;
     const [search, setSearch] = useState(filters.search ?? '');
     const [stage, setStage] = useState(filters.stage ?? 'semua');
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
     const [createOpen, setCreateOpen] = useState(false);
 
     const form = useForm({
@@ -71,17 +77,29 @@ export default function CasesIndex({
         catatan: '',
     });
 
-    const applyFilter = (nextSearch: string, nextStage: string) => {
-        const params: Record<string, string> = {};
+    const applyFilter = (
+        nextSearch: string,
+        nextStage: string,
+        nextPerPage = perPage,
+        nextPage = 1,
+    ) => {
+        const params: Record<string, string | number> = {};
         if (nextSearch) params.search = nextSearch;
         if (nextStage !== 'semua') params.stage = nextStage;
+        if (nextPerPage !== 25) params.per_page = nextPerPage;
+        if (nextPage > 1) params.page = nextPage;
         router.get(casesRoute.index().url, params, {
             preserveState: true,
+            preserveScroll: true,
             replace: true,
         });
     };
 
-    const debouncedApplyFilter = useDebouncedCallback(applyFilter, 300);
+    const debouncedApplyFilter = useDebouncedCallback(
+        (nextSearch: string, nextStage: string) =>
+            applyFilter(nextSearch, nextStage, perPage, 1),
+        300,
+    );
 
     const handleCreate = (e: React.FormEvent) => {
         e.preventDefault();
@@ -93,7 +111,7 @@ export default function CasesIndex({
     const handleExport = () => {
         exportCsv(
             'monitoring-akta',
-            cases.map((c) => ({
+            caseList.map((c) => ({
                 NoBerkas: c.nomor,
                 Klien: c.client_name,
                 JenisAkta: c.jenis_akta,
@@ -136,7 +154,7 @@ export default function CasesIndex({
                                 variant="outline"
                                 size="sm"
                                 onClick={handleExport}
-                                disabled={cases.length === 0}
+                                disabled={caseList.length === 0}
                             >
                                 <Download className="mr-1.5 size-4" /> Ekspor
                                 CSV
@@ -205,7 +223,7 @@ export default function CasesIndex({
                         variant="secondary"
                         className="border border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                     >
-                        {cases.length} berkas
+                        {cases.total} berkas
                     </Badge>
                 </div>
 
@@ -218,7 +236,7 @@ export default function CasesIndex({
                 )}
 
                 <div className="overflow-hidden rounded-2xl border border-amber-500/20 bg-card shadow-xs">
-                    {cases.length === 0 ? (
+                    {caseList.length === 0 ? (
                         <div className="py-12 text-center text-sm text-muted-foreground">
                             {clients.length === 0
                                 ? 'Tambahkan data klien terlebih dahulu sebelum membuat berkas akta.'
@@ -249,7 +267,7 @@ export default function CasesIndex({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y">
-                                    {cases.map((c) => {
+                                    {caseList.map((c) => {
                                         const pct = c.is_completed
                                             ? 100
                                             : Math.round(
@@ -365,6 +383,22 @@ export default function CasesIndex({
                                     })}
                                 </tbody>
                             </table>
+                        </div>
+                    )}
+                    {caseList.length > 0 && (
+                        <div className="border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
+                            <PaginationBar
+                                data={cases}
+                                perPage={perPage}
+                                onPageChange={(page) =>
+                                    applyFilter(search, stage, perPage, page)
+                                }
+                                onPerPageChange={(nextPerPage) => {
+                                    setPerPage(nextPerPage);
+                                    applyFilter(search, stage, nextPerPage, 1);
+                                }}
+                                itemLabel="berkas akta"
+                            />
                         </div>
                     )}
                 </div>

@@ -20,11 +20,13 @@ class UpsertDocumentRequest extends FormRequest
     {
         $maxKb = (int) config('notaris.max_file_kb', 2048);
 
+        $isBatch = $this->has('attachments');
+
         return [
             'client_id' => ['required', 'exists:clients,id'],
             'deed_case_id' => ['nullable', 'exists:deed_cases,id'],
-            'kategori' => ['required', 'string', 'max:64'],
-            'nama' => ['required', 'string', 'max:255'],
+            'kategori' => [$isBatch ? 'nullable' : 'required', 'string', 'max:64'],
+            'nama' => [$isBatch ? 'nullable' : 'required', 'string', 'max:255'],
             'nomor_dokumen' => ['nullable', 'string', 'max:100'],
             'tanggal_dokumen' => ['nullable', 'date'],
             'keterangan' => ['nullable', 'string', 'max:2000'],
@@ -32,8 +34,18 @@ class UpsertDocumentRequest extends FormRequest
             'submit_doc_approval' => ['boolean'],
             'submit_draft_approval' => ['boolean'],
             'file' => [
-                Rule::requiredIf($this->boolean('submit_draft_approval')),
+                Rule::requiredIf(! $isBatch && $this->boolean('submit_draft_approval')),
                 'nullable',
+                'file',
+                'mimes:pdf,doc,docx,zip,jpg,jpeg,png,webp',
+                "max:{$maxKb}",
+            ],
+            'attachments' => [$isBatch ? 'required' : 'nullable', 'array', 'min:1'],
+            'attachments.*.kategori' => ['required_with:attachments', 'string', 'max:64'],
+            'attachments.*.nama' => ['required_with:attachments', 'string', 'max:255'],
+            'attachments.*.nomor_dokumen' => ['nullable', 'string', 'max:100'],
+            'attachments.*.file' => [
+                'required_with:attachments',
                 'file',
                 'mimes:pdf,doc,docx,zip,jpg,jpeg,png,webp',
                 "max:{$maxKb}",

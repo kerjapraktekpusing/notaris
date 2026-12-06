@@ -103,19 +103,22 @@ class DeedWorkflowService
             $next = $current->next();
 
             if ($next === null) {
-                // Completing Stage 10: Pelunasan Biaya (requires Notaris ACC & lunas payment)
+                // Completing Stage 10: Pelunasan Biaya (Verifikasi II / Final Notaris)
                 if (! $actor->isNotaris()) {
                     throw ValidationException::withMessages([
-                        'stage' => 'Penyelesaian akhir (Pelunasan Biaya) hanya dapat disahkan oleh Notaris.',
+                        'stage' => 'Verifikasi II (Penyelesaian Akhir & Pelunasan Biaya) hanya dapat disahkan oleh Notaris.',
                     ]);
                 }
 
-                $hasPending = $case->payments()->where('status', PaymentStatus::MENUNGGU)->exists();
-                if ($hasPending) {
-                    throw ValidationException::withMessages([
-                        'stage' => 'Masih ada pembayaran yang menunggu ACC Notaris. Konfirmasi terlebih dahulu di tab Pembayaran.',
+                // Auto-confirm any pending payments in 1-click Verifikasi II
+                $case->payments()
+                    ->where('status', PaymentStatus::MENUNGGU)
+                    ->update([
+                        'status' => PaymentStatus::LUNAS->value,
+                        'confirmed_by' => $actor->id,
+                        'confirmed_at' => now(),
+                        'catatan_notaris' => $notes ?: 'Disahkan pada Verifikasi II (Final) Notaris.',
                     ]);
-                }
 
                 $case->is_completed = true;
                 $case->completed_at = now();
@@ -126,42 +129,16 @@ class DeedWorkflowService
                     'stage_order' => $current->order(),
                     'stage_key' => $current->value,
                     'action' => 'completed',
-                    'notes' => $notes ?: 'Pelunasan biaya disahkan & dokumen diserahterimakan.',
+                    'notes' => $notes ?: 'Verifikasi II disahkan, pelunasan lunas & dokumen diserahterimakan.',
                     'acted_by' => $actor->id,
                 ]);
 
-                $this->activityLog->record($actor, 'Selesaikan berkas akta', $case, $case->nomor);
+                $this->activityLog->record($actor, 'Verifikasi II & Selesaikan berkas akta', $case, $case->nomor);
 
                 return $case;
             }
 
             $case->current_stage = $next;
-
-            if ($next === DeedStage::VERIFIKASI_DOKUMEN && $case->doc_approval_status === 'none') {
-                if ($this->allCaseDocumentsVerified($case)) {
-                    $latestVerified = $case->documents()
-                        ->where('is_verified', true)
-                        ->latest('verified_at')
-                        ->first();
-
-                    $case->doc_approval_status = 'approved';
-                    $case->doc_approved_by = $latestVerified?->verified_by ?? ($actor->isNotaris() ? $actor->id : null);
-                    $case->doc_approved_at = $latestVerified?->verified_at ?? now();
-                } elseif ($case->documents()->exists()) {
-                    $case->doc_approval_status = 'pending_approval';
-                    $case->doc_approval_notes = null;
-
-                    CaseStageHistory::create([
-                        'deed_case_id' => $case->id,
-                        'stage_order' => DeedStage::VERIFIKASI_DOKUMEN->order(),
-                        'stage_key' => DeedStage::VERIFIKASI_DOKUMEN->value,
-                        'action' => 'doc_approval_requested',
-                        'notes' => 'Dokumen dari Data Klien otomatis diajukan untuk persetujuan Notaris.',
-                        'acted_by' => $actor->id,
-                    ]);
-                }
-            }
-
             $case->save();
 
             CaseStageHistory::create([
@@ -207,32 +184,6 @@ class DeedWorkflowService
             ]);
 
             $case->current_stage = $next;
-
-            if ($next === DeedStage::VERIFIKASI_DOKUMEN && $case->doc_approval_status === 'none') {
-                if ($this->allCaseDocumentsVerified($case)) {
-                    $latestVerified = $case->documents()
-                        ->where('is_verified', true)
-                        ->latest('verified_at')
-                        ->first();
-
-                    $case->doc_approval_status = 'approved';
-                    $case->doc_approved_by = $latestVerified?->verified_by ?? ($actor->isNotaris() ? $actor->id : null);
-                    $case->doc_approved_at = $latestVerified?->verified_at ?? now();
-                } elseif ($case->documents()->exists()) {
-                    $case->doc_approval_status = 'pending_approval';
-                    $case->doc_approval_notes = null;
-
-                    CaseStageHistory::create([
-                        'deed_case_id' => $case->id,
-                        'stage_order' => DeedStage::VERIFIKASI_DOKUMEN->order(),
-                        'stage_key' => DeedStage::VERIFIKASI_DOKUMEN->value,
-                        'action' => 'doc_approval_requested',
-                        'notes' => 'Dokumen dari Data Klien otomatis diajukan untuk persetujuan Notaris.',
-                        'acted_by' => $actor->id,
-                    ]);
-                }
-            }
-
             $case->save();
 
             $this->activityLog->record($actor, 'Lewati tahap '.$current->label(), $case, "{$case->nomor}: {$notes}");
@@ -428,17 +379,6 @@ class DeedWorkflowService
 
     public function requestDraftApproval(DeedCase $case, User $actor, ?string $notes = null): DeedCase
     {
-        $hasDraftFile = $case->documents()
-            ->where('kategori', 'Draft Akta')
-            ->whereNotNull('file_path')
-            ->exists();
-
-        if (! $hasDraftFile) {
-            throw ValidationException::withMessages([
-                'draft' => 'Unggah minimal 1 file Draf Akta terlebih dahulu sebelum mengajukan ACC ke Notaris.',
-            ]);
-        }
-
         $case->update(['draft_status' => DraftStatus::PENDING_APPROVAL]);
 
         CaseStageHistory::create([
@@ -457,24 +397,41 @@ class DeedWorkflowService
 
     public function approveDraft(DeedCase $case, User $notaris, ?string $notes = null): DeedCase
     {
-        abort_unless($notaris->isNotaris(), 403, 'Hanya Notaris yang berwenang menyetujui draf akta.');
+        abort_unless($notaris->isNotaris(), 403, 'Hanya Notaris yang berwenang menyetujui Verifikasi I (Draf Akta).');
 
         return DB::transaction(function () use ($case, $notaris, $notes): DeedCase {
+            $now = now();
+
             $case->update([
                 'draft_status' => DraftStatus::APPROVED,
                 'draft_approved_by' => $notaris->id,
-                'draft_approved_at' => now(),
+                'draft_approved_at' => $now,
+                'doc_approval_status' => 'approved',
+                'doc_approved_by' => $case->doc_approved_by ?? $notaris->id,
+                'doc_approved_at' => $case->doc_approved_at ?? $now,
+                'doc_approval_notes' => $notes ?? $case->doc_approval_notes,
             ]);
 
+            // Verifikasi I mengesahkan sekaligus seluruh dokumen syarat & draf akta yang belum ditolak
             $case->documents()
-                ->where('kategori', 'Draft Akta')
                 ->where('is_verified', false)
                 ->where('is_rejected', false)
                 ->update([
                     'is_verified' => true,
                     'is_complete_checked' => true,
                     'verified_by' => $notaris->id,
-                    'verified_at' => now(),
+                    'verified_at' => $now,
+                ]);
+
+            // Sekaligus mengesahkan pembayaran DP / termin awal yang masih menunggu audit
+            $case->payments()
+                ->whereIn('payment_type', [PaymentType::DP_50->value, PaymentType::TERMIN_LAIN->value])
+                ->where('status', PaymentStatus::MENUNGGU->value)
+                ->update([
+                    'status' => PaymentStatus::LUNAS->value,
+                    'confirmed_by' => $notaris->id,
+                    'confirmed_at' => $now,
+                    'catatan_notaris' => $notes ?: 'Disahkan pada Verifikasi I (Tahap 4) Notaris.',
                 ]);
 
             CaseStageHistory::create([
@@ -482,14 +439,14 @@ class DeedWorkflowService
                 'stage_order' => DeedStage::PENGERJAAN_AKTA->order(),
                 'stage_key' => DeedStage::PENGERJAAN_AKTA->value,
                 'action' => 'draft_approved',
-                'notes' => $notes ?: 'Draf akta disetujui Notaris.',
+                'notes' => $notes ?: 'Verifikasi I (Dokumen, DP & Draf Akta) disetujui Notaris.',
                 'acted_by' => $notaris->id,
             ]);
 
-            $this->activityLog->record($notaris, 'Setujui draf akta', $case, $case->nomor);
+            $this->activityLog->record($notaris, 'Verifikasi I (ACC Draf, Dokumen & DP)', $case, $case->nomor);
 
             if (! $case->is_completed && $case->current_stage === DeedStage::PENGERJAAN_AKTA) {
-                return $this->advanceStage($case, $notaris, $notes ?: 'Draf akta disetujui Notaris.');
+                return $this->advanceStage($case, $notaris, $notes ?: 'Verifikasi I disetujui Notaris.');
             }
 
             return $case;
@@ -537,46 +494,23 @@ class DeedWorkflowService
         }
 
         if ($current === DeedStage::VERIFIKASI_DOKUMEN) {
-            if ($case->doc_approval_status !== 'approved') {
-                if ($this->allCaseDocumentsVerified($case)) {
-                    $latestVerified = $case->documents()
-                        ->where('is_verified', true)
-                        ->latest('verified_at')
-                        ->first();
-
-                    $case->doc_approval_status = 'approved';
-                    $case->doc_approved_by = $latestVerified?->verified_by ?? ($actor->isNotaris() ? $actor->id : null);
-                    $case->doc_approved_at = $latestVerified?->verified_at ?? now();
-                } else {
-                    throw ValidationException::withMessages([
-                        'stage' => 'Verifikasi dokumen harus diajukan dan di-ACC oleh Notaris terlebih dahulu sebelum Pengerjaan Akta.',
-                    ]);
-                }
-            }
-
-            if (! $this->hasConfirmedDp($case)) {
+            if (! $case->documents()->exists() && ! $actor->isNotaris()) {
                 throw ValidationException::withMessages([
-                    'stage' => 'Pembayaran DP 50% wajib di-ACC (Lunas) oleh Notaris terlebih dahulu sebelum masuk ke tahap Pengerjaan Akta.',
+                    'stage' => 'Minimal 1 dokumen persyaratan harus diunggah/dicatat terlebih dahulu sebelum Pengerjaan Akta.',
                 ]);
             }
         }
 
         if ($current === DeedStage::PENGERJAAN_AKTA && $case->draft_status !== DraftStatus::APPROVED) {
             throw ValidationException::withMessages([
-                'stage' => 'Draf akta harus disetujui (ACC) oleh Notaris terlebih dahulu sebelum Penandatanganan Minuta Akta.',
+                'stage' => 'Verifikasi I (Draf Akta, Dokumen & DP) harus disetujui oleh Notaris terlebih dahulu sebelum Penandatanganan Minuta Akta.',
             ]);
         }
 
         if ($current === DeedStage::PENANDATANGANAN_MINUTA) {
-            if (! $actor->isNotaris()) {
-                throw ValidationException::withMessages([
-                    'stage' => 'Pengesahan Penandatanganan Minuta Akta hanya dapat dilakukan oleh Notaris.',
-                ]);
-            }
-
             if (empty($case->tanggal_ttd_minuta)) {
                 throw ValidationException::withMessages([
-                    'stage' => 'Tanggal TTD Minuta wajib diisi sebelum mengesahkan ke Penerbitan Akta & SK AHU.',
+                    'stage' => 'Tanggal TTD Minuta wajib diisi sebelum melanjutkan ke Penerbitan Akta & SK AHU.',
                 ]);
             }
         }

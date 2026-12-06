@@ -10,6 +10,10 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmNoteDialog } from '@/components/notaris/confirm-note-dialog';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { SearchInput } from '@/components/notaris/search-input';
 import { StageBadge } from '@/components/notaris/stage-badge';
 import { Badge } from '@/components/ui/badge';
@@ -48,9 +52,13 @@ export default function ClientsIndex({
     counts,
     filters,
 }: {
-    clients: ClientRow[];
+    clients: PaginatedData<ClientRow>;
     counts: { proses: number; selesai: number };
-    filters: { search: string; status: 'proses' | 'selesai' };
+    filters: {
+        search: string;
+        status: 'proses' | 'selesai';
+        per_page?: number;
+    };
 }) {
     const { auth, notarisConfig } = usePage<{
         auth: Auth;
@@ -58,27 +66,38 @@ export default function ClientsIndex({
     }>().props;
     const isNotaris = auth?.user?.is_notaris ?? false;
 
+    const clientList = clients.data;
     const [search, setSearch] = useState(filters.search ?? '');
     const [status, setStatus] = useState<'proses' | 'selesai'>(
         filters.status ?? 'proses',
     );
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
     const [deleteTarget, setDeleteTarget] = useState<ClientRow | null>(null);
     const [deleting, setDeleting] = useState(false);
 
     const applyFilters = (
         nextSearch: string,
         nextStatus: 'proses' | 'selesai',
+        nextPerPage = perPage,
+        nextPage = 1,
     ) => {
-        const params: Record<string, string> = {};
+        const params: Record<string, string | number> = {};
         if (nextSearch) params.search = nextSearch;
         if (nextStatus !== 'proses') params.status = nextStatus;
+        if (nextPerPage !== 25) params.per_page = nextPerPage;
+        if (nextPage > 1) params.page = nextPage;
         router.get(clientsRoute.index().url, params, {
             preserveState: true,
+            preserveScroll: true,
             replace: true,
         });
     };
 
-    const debouncedApplyFilters = useDebouncedCallback(applyFilters, 300);
+    const debouncedApplyFilters = useDebouncedCallback(
+        (nextSearch: string, nextStatus: 'proses' | 'selesai') =>
+            applyFilters(nextSearch, nextStatus, perPage, 1),
+        300,
+    );
 
     const handleSearch = (value: string) => {
         setSearch(value);
@@ -160,7 +179,7 @@ export default function ClientsIndex({
     const handleExportCsv = () => {
         exportCsv(
             'data-klien',
-            clients.map((c) => ({
+            clientList.map((c) => ({
                 Kode: c.kode,
                 Nama: c.nama,
                 NIK: c.nik ?? '',
@@ -201,7 +220,7 @@ export default function ClientsIndex({
                                 variant="outline"
                                 size="sm"
                                 onClick={handleExportCsv}
-                                disabled={clients.length === 0}
+                                disabled={clientList.length === 0}
                             >
                                 <Download className="mr-1.5 size-4" /> Ekspor
                                 CSV
@@ -261,7 +280,7 @@ export default function ClientsIndex({
                             variant="secondary"
                             className="border border-amber-500/20 bg-amber-500/10 text-amber-800 dark:text-amber-300"
                         >
-                            {clients.length} tampil
+                            {clients.total} klien
                         </Badge>
                     </div>
                 </div>
@@ -275,7 +294,7 @@ export default function ClientsIndex({
                 )}
 
                 <div className="overflow-hidden rounded-2xl border border-amber-500/20 bg-card shadow-xs">
-                    {clients.length === 0 ? (
+                    {clientList.length === 0 ? (
                         <div className="py-12 text-center text-sm text-muted-foreground">
                             {search
                                 ? `Tidak ditemukan klien untuk kata kunci "${search}".`
@@ -309,7 +328,7 @@ export default function ClientsIndex({
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-border/70">
-                                    {clients.map((c) => {
+                                    {clientList.map((c) => {
                                         const isDone =
                                             (c.completed_cases_count ?? 0) >
                                                 0 &&
@@ -530,6 +549,22 @@ export default function ClientsIndex({
                                     })}
                                 </tbody>
                             </table>
+                        </div>
+                    )}
+                    {clientList.length > 0 && (
+                        <div className="border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
+                            <PaginationBar
+                                data={clients}
+                                perPage={perPage}
+                                onPageChange={(page) =>
+                                    applyFilters(search, status, perPage, page)
+                                }
+                                onPerPageChange={(nextPerPage) => {
+                                    setPerPage(nextPerPage);
+                                    applyFilters(search, status, nextPerPage, 1);
+                                }}
+                                itemLabel="klien"
+                            />
                         </div>
                     )}
                 </div>

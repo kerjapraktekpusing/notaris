@@ -6,12 +6,14 @@ use App\Enums\DeedStage;
 use App\Enums\PaymentStatus;
 use App\Enums\PaymentType;
 use App\Http\Requests\UpsertPaymentRequest;
+use App\Models\DeedCase;
 use App\Models\Payment;
 use App\Services\ActivityLogService;
 use App\Services\CodeGeneratorService;
 use App\Services\DeedWorkflowService;
 use App\Services\FileStorageService;
 use App\Services\NotarisStatsService;
+use App\Support\ListQuery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -33,8 +35,23 @@ class PaymentController extends Controller
     public function index(Request $request): Response
     {
         $status = (string) $request->query('status', 'semua');
+        $dateFilters = ListQuery::dateFilters($request);
+        $perPage = ListQuery::perPage($request);
+        $hasDateFilter = ListQuery::hasDateFilter($dateFilters);
 
-        $payments = Payment::query()
+        $periodBaseQuery = Payment::query()
+            ->when($hasDateFilter, function ($query) use ($dateFilters) {
+                $query->where(function ($q) use ($dateFilters) {
+                    $q->where(function ($sub) use ($dateFilters) {
+                        ListQuery::applyDateFilters($sub, 'tanggal_bayar', $dateFilters);
+                    })->orWhere(function ($sub) use ($dateFilters) {
+                        $sub->whereNull('tanggal_bayar');
+                        ListQuery::applyDateFilters($sub, 'created_at', $dateFilters);
+                    });
+                });
+            });
+
+        $payments = (clone $periodBaseQuery)
             ->with([
                 'deedCase:id,client_id,nomor,jenis_akta',
                 'deedCase.client:id,nama,jenis',
@@ -44,13 +61,54 @@ class PaymentController extends Controller
             ])
             ->when($status !== 'semua', fn ($q) => $q->where('status', $status))
             ->latest()
-            ->get();
+            ->paginate($perPage)
+            ->withQueryString();
+
+        if ($hasDateFilter) {
+            $filteredCaseIds = (clone $periodBaseQuery)->distinct()->pluck('deed_case_id');
+            $periodAgg = (clone $periodBaseQuery)
+                ->selectRaw(
+                    'COALESCE(SUM(CASE WHEN status = ? THEN jumlah ELSE 0 END), 0) as total_diterima,
+                     COALESCE(SUM(CASE WHEN status = ? THEN jumlah ELSE 0 END), 0) as total_menunggu,
+                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as count_menunggu,
+                     COALESCE(SUM(CASE WHEN status = ? THEN jumlah ELSE 0 END), 0) as total_belum,
+                     SUM(CASE WHEN status = ? THEN 1 ELSE 0 END) as count_belum',
+                    [
+                        PaymentStatus::LUNAS->value,
+                        PaymentStatus::MENUNGGU->value,
+                        PaymentStatus::MENUNGGU->value,
+                        PaymentStatus::BELUM->value,
+                        PaymentStatus::BELUM->value,
+                    ],
+                )
+                ->first();
+
+            $summary = [
+                'total_kontrak' => (float) DeedCase::query()->whereIn('id', $filteredCaseIds)->sum('biaya'),
+                'cases_count' => $filteredCaseIds->count(),
+                'total_diterima' => (float) ($periodAgg?->getAttribute('total_diterima') ?? 0),
+                'total_menunggu' => (float) ($periodAgg?->getAttribute('total_menunggu') ?? 0),
+                'count_menunggu' => (int) ($periodAgg?->getAttribute('count_menunggu') ?? 0),
+                'total_belum' => (float) ($periodAgg?->getAttribute('total_belum') ?? 0),
+                'count_belum' => (int) ($periodAgg?->getAttribute('count_belum') ?? 0),
+            ];
+        } else {
+            $caseOptions = $this->stats->casePaymentOptions();
+            $summary = [
+                ...$this->stats->paymentSummary(),
+                'cases_count' => count($caseOptions),
+            ];
+        }
 
         return Inertia::render('payments/index', [
             'payments' => $payments,
-            'cases' => $this->stats->casePaymentOptions(),
-            'summary' => $this->stats->paymentSummary(),
-            'filters' => ['status' => $status],
+            'cases' => $caseOptions ?? $this->stats->casePaymentOptions(),
+            'summary' => $summary,
+            'filters' => [
+                'status' => $status,
+                ...$dateFilters,
+                'per_page' => $perPage,
+            ],
         ]);
     }
 
@@ -295,7 +353,18 @@ class PaymentController extends Controller
 
     public function destroy(Request $request, Payment $payment): RedirectResponse
     {
-        Gate::authorize('notaris');
+        $isNotaris = $request->user()?->isNotaris() ?? false;
+        $canStaffDelete = in_array(
+            $payment->status,
+            [PaymentStatus::BELUM, PaymentStatus::DITOLAK],
+            true,
+        );
+
+        abort_unless(
+            $isNotaris || $canStaffDelete,
+            403,
+            'Hanya Notaris yang dapat menghapus termin yang sudah diajukan atau lunas.',
+        );
 
         $inv = $payment->no_inv;
         $this->fileStorage->delete($payment->bukti_disk, $payment->bukti_path);

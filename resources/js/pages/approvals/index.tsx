@@ -13,6 +13,11 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmNoteDialog } from '@/components/notaris/confirm-note-dialog';
+import {
+    FilePreviewDialog,
+    openFilePreview,
+    type FilePreviewPayload,
+} from '@/components/notaris/file-preview-dialog';
 import { PaymentBadge } from '@/components/notaris/payment-badge';
 import { StageBadge } from '@/components/notaris/stage-badge';
 import { StatCard } from '@/components/notaris/stat-card';
@@ -63,6 +68,19 @@ type CaseDocPreviewItem = {
     catatan_notaris: string | null;
 };
 
+type CasePaymentPreviewItem = {
+    id: number;
+    no_inv: string;
+    payment_type: string;
+    jumlah: number;
+    metode: string;
+    status: 'belum' | 'menunggu' | 'lunas' | 'ditolak';
+    tanggal_bayar: string | null;
+    bukti_path: string | null;
+    bukti_name: string | null;
+    bukti_mime?: string | null;
+};
+
 type ReviewCaseModalData = {
     id: number;
     nomor: string;
@@ -72,6 +90,7 @@ type ReviewCaseModalData = {
     kind?: 'doc_approval' | 'draft';
     note?: string | null;
     documents: CaseDocPreviewItem[];
+    payments?: CasePaymentPreviewItem[];
 };
 
 type ApprovalProps = {
@@ -88,7 +107,10 @@ type ApprovalProps = {
         current_stage_order: number;
         current_stage_label: string;
         latest_note?: string | null;
+        biaya?: number;
+        terbayar?: number;
         documents: CaseDocPreviewItem[];
+        payments?: CasePaymentPreviewItem[];
     }[];
     pendingDocuments: (DocumentItem & {
         uploader?: { id: number; name: string } | null;
@@ -117,6 +139,7 @@ type ApprovalProps = {
         id: number;
         nomor: string;
         jenis_akta: string;
+        is_badan_usaha?: boolean;
         client_name: string;
         current_stage: string;
         current_stage_order: number;
@@ -126,6 +149,14 @@ type ApprovalProps = {
         tanggal_ttd_minuta?: string | null;
         nomor_akta?: string | null;
         tanggal_akta?: string | null;
+        nomor_sk_ahu?: string | null;
+        tanggal_sk_ahu?: string | null;
+        tanggal_pemilik_manfaat?: string | null;
+        status_pemilik_manfaat?: string | null;
+        nomor_tbnri?: string | null;
+        tanggal_tbnri?: string | null;
+        nib_perusahaan?: string | null;
+        kbli_oss?: string | null;
         is_minuta_ready?: boolean;
         has_pending_payment?: boolean;
     }[];
@@ -178,7 +209,10 @@ export default function ApprovalsIndex({
     const [reviewCase, setReviewCase] = useState<ReviewCaseModalData | null>(
         null,
     );
-    const [inlineDoc, setInlineDoc] = useState<CaseDocPreviewItem | null>(null);
+    const [inlineDoc, setInlineDoc] = useState<FilePreviewPayload | null>(null);
+    const [previewFile, setPreviewFile] = useState<FilePreviewPayload | null>(
+        null,
+    );
     const [processing, setProcessing] = useState(false);
     const [deleteTarget, setDeleteTarget] = useState<{
         kind: 'payment' | 'document' | 'doc_approval' | 'draft';
@@ -201,11 +235,9 @@ export default function ApprovalsIndex({
     };
 
     const totalPending =
-        pendingPayments.length +
         pendingDrafts.length +
-        pendingDocuments.length +
-        pendingDocApprovals.length +
-        awaitingNotarisCases.length;
+        awaitingNotarisCases.length +
+        pendingPayments.length;
     const totalDecided =
         decidedPayments.length +
         decidedDocuments.length +
@@ -322,27 +354,37 @@ export default function ApprovalsIndex({
                                 (catatan wajib).
                             </p>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/20 bg-card/85 p-1.5 shadow-xs">
+                        <div
+                            role="tablist"
+                            aria-label="Filter tampilan persetujuan Notaris"
+                            className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/20 bg-card/85 p-1.5 shadow-xs"
+                        >
                             <Button
+                                type="button"
+                                role="tab"
+                                aria-selected={viewMode === 'pending'}
                                 size="sm"
                                 variant={
                                     viewMode === 'pending' ? 'default' : 'ghost'
                                 }
                                 onClick={() => setViewMode('pending')}
                             >
-                                Menunggu ACC
+                                Menunggu Verifikasi
                                 <Badge variant="secondary" className="ml-2">
                                     {totalPending}
                                 </Badge>
                             </Button>
                             <Button
+                                type="button"
+                                role="tab"
+                                aria-selected={viewMode === 'history'}
                                 size="sm"
                                 variant={
                                     viewMode === 'history' ? 'default' : 'ghost'
                                 }
                                 onClick={() => setViewMode('history')}
                             >
-                                Hasil Persetujuan (ACC & Ditolak)
+                                Riwayat Keputusan
                                 <Badge variant="secondary" className="ml-2">
                                     {isHistoryLoading ? '…' : totalDecided}
                                 </Badge>
@@ -353,7 +395,7 @@ export default function ApprovalsIndex({
 
                 {viewMode === 'pending' ? (
                     <>
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                             <StatCard
                                 label="Total Menunggu ACC"
                                 value={totalPending}
@@ -361,41 +403,40 @@ export default function ApprovalsIndex({
                                 icon={<ShieldCheck className="size-4" />}
                             />
                             <StatCard
-                                label="Konfirmasi Pembayaran"
+                                label="Verifikasi I (Pra-Minuta)"
+                                value={pendingDrafts.length}
+                                note="Tahap 4: Draf, Dokumen & DP"
+                                icon={<FileCheck2 className="size-4" />}
+                            />
+                            <StatCard
+                                label="Verifikasi II (Finalisasi)"
+                                value={awaitingNotarisCases.length}
+                                note="Tahap 10: Output 5–9 & Lunas"
+                                icon={<Check className="size-4" />}
+                            />
+                            <StatCard
+                                label="Pelunasan Menunggu ACC"
                                 value={pendingPayments.length}
                                 note={formatRupiah(totalPaymentAmount)}
                                 icon={<Wallet className="size-4" />}
                             />
-                            <StatCard
-                                label="Verifikasi Dokumen"
-                                value={
-                                    pendingDocuments.length +
-                                    pendingDocApprovals.length
-                                }
-                                icon={<FileText className="size-4" />}
-                            />
-                            <StatCard
-                                label="Persetujuan Draf Akta"
-                                value={pendingDrafts.length}
-                                icon={<FileCheck2 className="size-4" />}
-                            />
-                            <StatCard
-                                label="Pengesahan Minuta / Akhir"
-                                value={awaitingNotarisCases.length}
-                                icon={<Check className="size-4" />}
-                            />
                         </div>
 
-                        {/* Konfirmasi Pembayaran */}
-                        <section className="space-y-3">
+                        {/* Konfirmasi Pembayaran Pelunasan */}
+                        <section
+                            aria-labelledby="heading-pelunasan"
+                            className="space-y-3"
+                        >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2.5">
                                     <span className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
                                         <Wallet className="size-3.5" />
                                     </span>
-                                    <h2 className="font-serif text-base font-bold tracking-tight text-foreground">
-                                        Konfirmasi Pembayaran (DP 50% /
-                                        Pelunasan)
+                                    <h2
+                                        id="heading-pelunasan"
+                                        className="font-serif text-base font-bold tracking-tight text-foreground"
+                                    >
+                                        Konfirmasi Pembayaran Pelunasan
                                     </h2>
                                 </div>
                                 <Badge
@@ -518,23 +559,37 @@ export default function ApprovalsIndex({
                                                             <div className="flex flex-wrap justify-end gap-2">
                                                                 {p.bukti_path && (
                                                                     <Button
-                                                                        asChild
+                                                                        type="button"
                                                                         size="sm"
                                                                         variant="outline"
+                                                                        onClick={() =>
+                                                                            openFilePreview(
+                                                                                {
+                                                                                    title: `Bukti ${p.no_inv}`,
+                                                                                    url: payments.proof(
+                                                                                        p.id,
+                                                                                    )
+                                                                                        .url,
+                                                                                    downloadUrl:
+                                                                                        payments.proof(
+                                                                                            p.id,
+                                                                                            {
+                                                                                                query: {
+                                                                                                    download: 1,
+                                                                                                },
+                                                                                            },
+                                                                                        )
+                                                                                            .url,
+                                                                                    mime:
+                                                                                        p.bukti_mime ??
+                                                                                        null,
+                                                                                },
+                                                                                setPreviewFile,
+                                                                            )
+                                                                        }
                                                                     >
-                                                                        <a
-                                                                            href={
-                                                                                payments.proof(
-                                                                                    p.id,
-                                                                                )
-                                                                                    .url
-                                                                            }
-                                                                            target="_blank"
-                                                                            rel="noreferrer"
-                                                                        >
-                                                                            <Eye className="mr-1 size-3.5" />{' '}
-                                                                            Bukti
-                                                                        </a>
+                                                                        <Eye className="mr-1 size-3.5" />{' '}
+                                                                        Bukti
                                                                     </Button>
                                                                 )}
                                                                 <Button
@@ -595,336 +650,22 @@ export default function ApprovalsIndex({
                             </div>
                         </section>
 
-                        {/* Persetujuan Tahap Verifikasi Dokumen (Berkas Akta) */}
-                        <section className="space-y-3">
+                        {/* Verifikasi I — Pra-Minuta (Tahap 4: Draf, Dokumen & DP) */}
+                        <section
+                            aria-labelledby="heading-verifikasi-1"
+                            className="space-y-3"
+                        >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2.5">
                                     <span className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
                                         <FileCheck2 className="size-3.5" />
                                     </span>
-                                    <h2 className="font-serif text-base font-bold tracking-tight text-foreground">
-                                        Persetujuan Tahap Verifikasi Dokumen
-                                        (Berkas Akta)
-                                    </h2>
-                                </div>
-                                <Badge
-                                    variant="secondary"
-                                    className="border border-amber-500/25 bg-amber-500/10 text-xs font-semibold text-amber-800 dark:text-amber-300"
-                                >
-                                    {pendingDocApprovals.length} item
-                                </Badge>
-                            </div>
-                            <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-card shadow-sm">
-                                {pendingDocApprovals.length === 0 ? (
-                                    <div className="flex flex-col items-center justify-center gap-1.5 py-9 text-center text-sm text-muted-foreground">
-                                        <span className="flex size-8 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                                            <Check className="size-4" />
-                                        </span>
-                                        <span>
-                                            Tidak ada pengajuan verifikasi
-                                            dokumen berkas yang menunggu ACC.
-                                        </span>
-                                    </div>
-                                ) : (
-                                    <div className="divide-y divide-border/70">
-                                        {pendingDocApprovals.map((c) => (
-                                            <div
-                                                key={c.id}
-                                                className="flex flex-col gap-3 p-4 transition-colors hover:bg-amber-500/5 sm:flex-row sm:items-center sm:justify-between"
-                                            >
-                                                <div>
-                                                    <div className="flex flex-wrap items-center gap-2 font-semibold">
-                                                        <Link
-                                                            href={cases.show(
-                                                                c.id,
-                                                            )}
-                                                            className="hover:text-primary hover:underline"
-                                                        >
-                                                            {c.nomor}
-                                                        </Link>
-                                                        <span>
-                                                            — {c.jenis_akta}
-                                                        </span>
-                                                        <StageBadge
-                                                            order={
-                                                                c.current_stage_order
-                                                            }
-                                                            label={
-                                                                c.current_stage_label
-                                                            }
-                                                        />
-                                                        <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                            Menunggu ACC
-                                                        </Badge>
-                                                    </div>
-                                                    <div className="text-xs text-muted-foreground">
-                                                        {c.client_name} •{' '}
-                                                        {c.documents_count}{' '}
-                                                        dokumen terlampir
-                                                    </div>
-                                                </div>
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() =>
-                                                            setReviewCase({
-                                                                ...c,
-                                                                kind: 'doc_approval',
-                                                            })
-                                                        }
-                                                    >
-                                                        <Eye className="mr-1 size-3.5" />{' '}
-                                                        Tinjau Berkas
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        onClick={() =>
-                                                            setActiveAction({
-                                                                kind: 'case_doc_acc',
-                                                                id: c.id,
-                                                                label: `Verifikasi Dokumen ${c.nomor}`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <Check className="mr-1 size-3.5" />{' '}
-                                                        ACC
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="destructive"
-                                                        onClick={() =>
-                                                            setActiveAction({
-                                                                kind: 'case_doc_reject',
-                                                                id: c.id,
-                                                                label: `Verifikasi Dokumen ${c.nomor}`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <X className="mr-1 size-3.5" />{' '}
-                                                        Ditolak
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() =>
-                                                            setDeleteTarget({
-                                                                kind: 'doc_approval',
-                                                                id: c.id,
-                                                                label: `Verifikasi Dokumen ${c.nomor}`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <Trash2 className="mr-1 size-3.5 text-destructive" />{' '}
-                                                        Hapus
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        </section>
-
-                        {/* Persetujuan / Verifikasi Dokumen */}
-                        <section className="space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2.5">
-                                    <span className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
-                                        <FileText className="size-3.5" />
-                                    </span>
-                                    <h2 className="font-serif text-base font-bold tracking-tight text-foreground">
-                                        Persetujuan &amp; Verifikasi Keabsahan
-                                        Dokumen
-                                    </h2>
-                                </div>
-                                <Badge
-                                    variant="secondary"
-                                    className="border border-amber-500/25 bg-amber-500/10 text-xs font-semibold text-amber-800 dark:text-amber-300"
-                                >
-                                    {pendingDocuments.length} item
-                                </Badge>
-                            </div>
-                            <div className="overflow-hidden rounded-2xl border border-amber-500/25 bg-card shadow-sm">
-                                {pendingDocuments.length === 0 ? (
-                                    <div className="flex flex-col items-center justify-center gap-1.5 py-9 text-center text-sm text-muted-foreground">
-                                        <span className="flex size-8 items-center justify-center rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                                            <Check className="size-4" />
-                                        </span>
-                                        <span>
-                                            Semua dokumen sudah diproses oleh
-                                            Notaris.
-                                        </span>
-                                    </div>
-                                ) : (
-                                    <div className="divide-y divide-border/70">
-                                        {pendingDocuments.map((doc) => (
-                                            <div
-                                                key={doc.id}
-                                                className="flex flex-col gap-3 p-4 transition-colors hover:bg-amber-500/5 sm:flex-row sm:items-center sm:justify-between"
-                                            >
-                                                <div className="flex items-start gap-3">
-                                                    <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
-                                                        <FileText className="size-4" />
-                                                    </div>
-                                                    <div>
-                                                        <div className="flex flex-wrap items-center gap-2 font-semibold">
-                                                            <span>
-                                                                {doc.nama}
-                                                            </span>
-                                                            <Badge variant="outline">
-                                                                {doc.kategori}
-                                                            </Badge>
-                                                            {doc.deed_case
-                                                                ?.current_stage_order &&
-                                                                doc.deed_case
-                                                                    ?.current_stage_label && (
-                                                                    <StageBadge
-                                                                        order={
-                                                                            doc
-                                                                                .deed_case
-                                                                                .current_stage_order
-                                                                        }
-                                                                        label={
-                                                                            doc
-                                                                                .deed_case
-                                                                                .current_stage_label
-                                                                        }
-                                                                        isCompleted={Boolean(
-                                                                            doc
-                                                                                .deed_case
-                                                                                .is_completed,
-                                                                        )}
-                                                                    />
-                                                                )}
-                                                            <Badge
-                                                                variant={
-                                                                    doc.is_complete_checked
-                                                                        ? 'secondary'
-                                                                        : 'outline'
-                                                                }
-                                                            >
-                                                                {doc.is_complete_checked
-                                                                    ? 'Lengkap (Staf)'
-                                                                    : 'Belum Dicek Staf'}
-                                                            </Badge>
-                                                        </div>
-                                                        <div className="text-xs text-muted-foreground">
-                                                            Klien:{' '}
-                                                            {doc.client?.company
-                                                                ?.nama ||
-                                                                doc.client
-                                                                    ?.nama ||
-                                                                '-'}
-                                                            {doc.deed_case ? (
-                                                                <>
-                                                                    {' '}
-                                                                    • Berkas{' '}
-                                                                    <Link
-                                                                        href={cases.show(
-                                                                            doc
-                                                                                .deed_case
-                                                                                .id,
-                                                                        )}
-                                                                        className="font-medium underline hover:text-primary"
-                                                                    >
-                                                                        {
-                                                                            doc
-                                                                                .deed_case
-                                                                                .nomor
-                                                                        }
-                                                                    </Link>
-                                                                </>
-                                                            ) : null}
-                                                            {doc.nomor_dokumen
-                                                                ? ` • No. ${doc.nomor_dokumen}`
-                                                                : ''}{' '}
-                                                            •{' '}
-                                                            {formatDate(
-                                                                doc.tanggal_dokumen,
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    {doc.file_path && (
-                                                        <Button
-                                                            asChild
-                                                            size="sm"
-                                                            variant="outline"
-                                                        >
-                                                            <a
-                                                                href={
-                                                                    documentsRoute.download(
-                                                                        doc.id,
-                                                                    ).url
-                                                                }
-                                                                target="_blank"
-                                                                rel="noreferrer"
-                                                            >
-                                                                <Eye className="mr-1 size-3.5" />{' '}
-                                                                Lihat File
-                                                            </a>
-                                                        </Button>
-                                                    )}
-                                                    <Button
-                                                        size="sm"
-                                                        onClick={() =>
-                                                            setActiveAction({
-                                                                kind: 'doc_acc',
-                                                                id: doc.id,
-                                                                label: `Dokumen "${doc.nama}"`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <Check className="mr-1 size-3.5" />{' '}
-                                                        ACC
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="destructive"
-                                                        onClick={() =>
-                                                            setActiveAction({
-                                                                kind: 'doc_reject',
-                                                                id: doc.id,
-                                                                label: `Dokumen "${doc.nama}"`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <X className="mr-1 size-3.5" />{' '}
-                                                        Ditolak
-                                                    </Button>
-                                                    <Button
-                                                        size="sm"
-                                                        variant="outline"
-                                                        onClick={() =>
-                                                            setDeleteTarget({
-                                                                kind: 'document',
-                                                                id: doc.id,
-                                                                label: `Dokumen "${doc.nama}"`,
-                                                            })
-                                                        }
-                                                    >
-                                                        <Trash2 className="mr-1 size-3.5 text-destructive" />{' '}
-                                                        Hapus
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        </section>
-
-                        {/* Persetujuan Draf Akta */}
-                        <section className="space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2.5">
-                                    <span className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
-                                        <FileCheck2 className="size-3.5" />
-                                    </span>
-                                    <h2 className="font-serif text-base font-bold tracking-tight text-foreground">
-                                        Persetujuan Draf Akta
+                                    <h2
+                                        id="heading-verifikasi-1"
+                                        className="font-serif text-base font-bold tracking-tight text-foreground"
+                                    >
+                                        Verifikasi I — Pra-Minuta (Tahap 4:
+                                        Draf, Dokumen &amp; DP)
                                     </h2>
                                 </div>
                                 <Badge
@@ -1056,16 +797,22 @@ export default function ApprovalsIndex({
                             </div>
                         </section>
 
-                        {/* Berkas Siap Pengesahan Notaris */}
-                        <section className="space-y-3">
+                        {/* Verifikasi II — Finalisasi & Pelunasan (Tahap 10) */}
+                        <section
+                            aria-labelledby="heading-verifikasi-2"
+                            className="space-y-3"
+                        >
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2.5">
                                     <span className="flex size-7 items-center justify-center rounded-lg bg-amber-500/12 text-amber-700 ring-1 ring-amber-500/25 dark:bg-amber-500/15 dark:text-amber-300">
                                         <ShieldCheck className="size-3.5" />
                                     </span>
-                                    <h2 className="font-serif text-base font-bold tracking-tight text-foreground">
-                                        Berkas di Tahap Pengesahan Notaris
-                                        (Minuta / Pelunasan Akhir)
+                                    <h2
+                                        id="heading-verifikasi-2"
+                                        className="font-serif text-base font-bold tracking-tight text-foreground"
+                                    >
+                                        Verifikasi II — Finalisasi &amp;
+                                        Pelunasan (Tahap 10)
                                     </h2>
                                 </div>
                                 <Badge
@@ -1082,8 +829,8 @@ export default function ApprovalsIndex({
                                             <Check className="size-4" />
                                         </span>
                                         <span>
-                                            Tidak ada berkas pada tahap
-                                            pengesahan Notaris.
+                                            Tidak ada berkas yang menunggu
+                                            Verifikasi II (Finalisasi).
                                         </span>
                                     </div>
                                 ) : (
@@ -1114,83 +861,67 @@ export default function ApprovalsIndex({
                                                                 c.current_stage_label
                                                             }
                                                         />
-                                                        {c.current_stage ===
-                                                            'penandatanganan_minuta' &&
-                                                            (c.is_minuta_ready ? (
-                                                                <Badge className="border-emerald-200 bg-emerald-50 text-[10px] text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                                                    ✓ Tgl TTD
-                                                                    Minuta
-                                                                    Terisi
-                                                                </Badge>
-                                                            ) : (
-                                                                <Badge className="border-amber-200 bg-amber-50 text-[10px] text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-300">
-                                                                    Isi Tgl TTD
-                                                                    Minuta
-                                                                </Badge>
-                                                            ))}
                                                     </div>
                                                     <div className="text-xs text-muted-foreground">
-                                                        {c.client_name}
-                                                        {c.current_stage ===
-                                                        'penandatanganan_minuta' ? (
+                                                        {c.client_name} •
+                                                        Terbayar{' '}
+                                                        {formatRupiah(
+                                                            c.terbayar,
+                                                        )}{' '}
+                                                        /{' '}
+                                                        {formatRupiah(c.biaya)}
+                                                        {c.has_pending_payment
+                                                            ? ' • Ada bukti pelunasan menunggu ACC'
+                                                            : ''}
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                                                        <span>
+                                                            TTD Minuta:{' '}
+                                                            {c.tanggal_ttd_minuta
+                                                                ? formatDate(
+                                                                      c.tanggal_ttd_minuta,
+                                                                  )
+                                                                : '-'}
+                                                        </span>
+                                                        <span>
+                                                            No. Akta:{' '}
+                                                            {c.nomor_akta ||
+                                                                '-'}
+                                                        </span>
+                                                        {c.is_badan_usaha && (
                                                             <>
-                                                                {' '}
-                                                                • Tgl TTD
-                                                                Minuta:{' '}
-                                                                {c.tanggal_ttd_minuta
-                                                                    ? formatDate(
-                                                                          c.tanggal_ttd_minuta,
-                                                                      )
-                                                                    : 'Belum diisi'}
-                                                            </>
-                                                        ) : (
-                                                            <>
-                                                                {' '}
-                                                                • Terbayar{' '}
-                                                                {formatRupiah(
-                                                                    c.terbayar,
-                                                                )}{' '}
-                                                                /{' '}
-                                                                {formatRupiah(
-                                                                    c.biaya,
-                                                                )}
-                                                                {c.has_pending_payment
-                                                                    ? ' • Ada bukti menunggu ACC'
-                                                                    : ''}
+                                                                <span>
+                                                                    SK AHU:{' '}
+                                                                    {c.nomor_sk_ahu ||
+                                                                        '-'}
+                                                                </span>
+                                                                <span>
+                                                                    NIB:{' '}
+                                                                    {c.nib_perusahaan ||
+                                                                        '-'}
+                                                                </span>
                                                             </>
                                                         )}
                                                     </div>
                                                 </div>
                                                 <div className="flex flex-wrap items-center gap-2">
-                                                    {c.current_stage ===
-                                                        'penandatanganan_minuta' &&
-                                                        c.is_minuta_ready && (
-                                                            <Button
-                                                                size="sm"
-                                                                onClick={() =>
-                                                                    setActiveAction(
-                                                                        {
-                                                                            kind: 'case_advance',
-                                                                            id: c.id,
-                                                                            label: `Penandatanganan Minuta ${c.nomor}`,
-                                                                        },
-                                                                    )
-                                                                }
-                                                            >
-                                                                <Check className="mr-1 size-3.5" />{' '}
-                                                                Sahkan Minuta
-                                                            </Button>
-                                                        )}
+                                                    <Button
+                                                        size="sm"
+                                                        onClick={() =>
+                                                            setActiveAction({
+                                                                kind: 'case_advance',
+                                                                id: c.id,
+                                                                label: `Verifikasi II & Sahkan ${c.nomor}`,
+                                                            })
+                                                        }
+                                                    >
+                                                        <Check className="mr-1 size-3.5" />{' '}
+                                                        Sahkan &amp; Selesai
+                                                    </Button>
                                                     <Button
                                                         asChild
                                                         size="sm"
-                                                        variant={
-                                                            c.current_stage ===
-                                                                'penandatanganan_minuta' &&
-                                                            c.is_minuta_ready
-                                                                ? 'outline'
-                                                                : 'default'
-                                                        }
+                                                        variant="outline"
                                                     >
                                                         <Link
                                                             href={cases.show(
@@ -1519,7 +1250,7 @@ export default function ApprovalsIndex({
                     <DialogHeader>
                         <DialogTitle>
                             {inlineDoc
-                                ? inlineDoc.nama
+                                ? inlineDoc.title
                                 : `Tinjau Berkas ${reviewCase?.nomor ?? ''} — ${reviewCase?.jenis_akta ?? ''}`}
                         </DialogTitle>
                     </DialogHeader>
@@ -1535,27 +1266,18 @@ export default function ApprovalsIndex({
                                         <ArrowLeft className="mr-1.5 size-3.5" />{' '}
                                         Kembali ke Daftar Berkas
                                     </Button>
-                                    {inlineDoc.mime_type?.startsWith(
-                                        'image/',
-                                    ) ? (
+                                    {inlineDoc.mime?.startsWith('image/') ? (
                                         <img
-                                            src={
-                                                documentsRoute.download(
-                                                    inlineDoc.id,
-                                                ).url
-                                            }
-                                            alt={inlineDoc.nama}
+                                            src={inlineDoc.url}
+                                            alt={inlineDoc.title}
                                             className="max-h-[65vh] w-full rounded-xl border border-amber-500/20 bg-background/50 object-contain"
                                         />
-                                    ) : inlineDoc.mime_type ===
-                                      'application/pdf' ? (
+                                    ) : inlineDoc.mime ===
+                                        'application/pdf' ||
+                                      !inlineDoc.mime ? (
                                         <iframe
-                                            src={
-                                                documentsRoute.download(
-                                                    inlineDoc.id,
-                                                ).url
-                                            }
-                                            title={inlineDoc.nama}
+                                            src={inlineDoc.url}
+                                            title={inlineDoc.title}
                                             className="h-[65vh] w-full rounded-xl border border-amber-500/20"
                                         />
                                     ) : (
@@ -1563,8 +1285,7 @@ export default function ApprovalsIndex({
                                             <FileText className="size-10 text-muted-foreground" />
                                             <div>
                                                 <div className="font-medium">
-                                                    {inlineDoc.file_name ||
-                                                        inlineDoc.nama}
+                                                    {inlineDoc.title}
                                                 </div>
                                                 <div className="text-xs text-muted-foreground">
                                                     Pratinjau langsung hanya
@@ -1575,16 +1296,7 @@ export default function ApprovalsIndex({
                                             </div>
                                             <Button asChild size="sm">
                                                 <a
-                                                    href={
-                                                        documentsRoute.download(
-                                                            inlineDoc.id,
-                                                            {
-                                                                query: {
-                                                                    download: 1,
-                                                                },
-                                                            },
-                                                        ).url
-                                                    }
+                                                    href={inlineDoc.downloadUrl}
                                                     download
                                                 >
                                                     <Download className="mr-1.5 size-3.5" />{' '}
@@ -1615,6 +1327,79 @@ export default function ApprovalsIndex({
                                             {reviewCase.note}
                                         </div>
                                     )}
+
+                                    {reviewCase.payments &&
+                                        reviewCase.payments.length > 0 && (
+                                            <div className="space-y-1.5">
+                                                <div className="text-xs font-semibold text-muted-foreground">
+                                                    Bukti Pembayaran DP / Termin
+                                                </div>
+                                                {reviewCase.payments.map(
+                                                    (pay) => (
+                                                        <div
+                                                            key={pay.id}
+                                                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-sm"
+                                                        >
+                                                            <div>
+                                                                <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                                                                    <span>
+                                                                        {
+                                                                            pay.no_inv
+                                                                        }
+                                                                    </span>
+                                                                    <PaymentBadge
+                                                                        status={
+                                                                            pay.status
+                                                                        }
+                                                                    />
+                                                                </div>
+                                                                <div className="text-xs text-muted-foreground">
+                                                                    {formatRupiah(
+                                                                        pay.jumlah,
+                                                                    )}{' '}
+                                                                    •{' '}
+                                                                    {pay.metode}
+                                                                </div>
+                                                            </div>
+                                                            {pay.bukti_path && (
+                                                                <Button
+                                                                    type="button"
+                                                                    size="sm"
+                                                                    variant="outline"
+                                                                    onClick={() =>
+                                                                        setInlineDoc(
+                                                                            {
+                                                                                title: `Bukti ${pay.no_inv}`,
+                                                                                url: payments.proof(
+                                                                                    pay.id,
+                                                                                )
+                                                                                    .url,
+                                                                                downloadUrl:
+                                                                                    payments.proof(
+                                                                                        pay.id,
+                                                                                        {
+                                                                                            query: {
+                                                                                                download: 1,
+                                                                                            },
+                                                                                        },
+                                                                                    )
+                                                                                        .url,
+                                                                                mime:
+                                                                                    pay.bukti_mime ??
+                                                                                    null,
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                >
+                                                                    <Eye className="mr-1 size-3.5" />{' '}
+                                                                    Lihat Bukti
+                                                                </Button>
+                                                            )}
+                                                        </div>
+                                                    ),
+                                                )}
+                                            </div>
+                                        )}
 
                                     <div className="max-h-[55vh] space-y-2 overflow-y-auto">
                                         {reviewCase.documents.length === 0 ? (
@@ -1673,11 +1458,31 @@ export default function ApprovalsIndex({
                                                         {doc.file_path && (
                                                             <>
                                                                 <Button
+                                                                    type="button"
                                                                     size="sm"
                                                                     variant="outline"
                                                                     onClick={() =>
                                                                         setInlineDoc(
-                                                                            doc,
+                                                                            {
+                                                                                title: doc.nama,
+                                                                                url: documentsRoute.download(
+                                                                                    doc.id,
+                                                                                )
+                                                                                    .url,
+                                                                                downloadUrl:
+                                                                                    documentsRoute.download(
+                                                                                        doc.id,
+                                                                                        {
+                                                                                            query: {
+                                                                                                download: 1,
+                                                                                            },
+                                                                                        },
+                                                                                    )
+                                                                                        .url,
+                                                                                mime:
+                                                                                    doc.mime_type ??
+                                                                                    null,
+                                                                            },
                                                                         )
                                                                     }
                                                                 >
@@ -1856,6 +1661,11 @@ export default function ApprovalsIndex({
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+
+            <FilePreviewDialog
+                file={previewFile}
+                onClose={() => setPreviewFile(null)}
+            />
         </AppLayout>
     );
 }

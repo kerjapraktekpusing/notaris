@@ -13,6 +13,7 @@ use App\Services\DeedWorkflowService;
 use App\Services\FileStorageService;
 use App\Services\NotarisStatsService;
 use App\Support\DatabaseSearch;
+use App\Support\ListQuery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -30,12 +31,9 @@ class DeedCaseController extends Controller
 
     public function index(Request $request): Response
     {
-        if ($user = $request->user()) {
-            $this->workflow->syncOrphanClientsIfNeeded($user);
-        }
-
         $search = trim((string) $request->query('search', ''));
         $stage = (string) $request->query('stage', 'semua');
+        $perPage = ListQuery::perPage($request);
 
         $cases = DeedCase::query()
             ->select([
@@ -75,8 +73,9 @@ class DeedCaseController extends Controller
                 });
             })
             ->latest()
-            ->get()
-            ->map(fn (DeedCase $case): array => [
+            ->paginate($perPage)
+            ->withQueryString()
+            ->through(fn (DeedCase $case): array => [
                 'id' => $case->id,
                 'nomor' => $case->nomor,
                 'client_id' => $case->client_id,
@@ -101,6 +100,7 @@ class DeedCaseController extends Controller
             'filters' => [
                 'search' => $search,
                 'stage' => $stage,
+                'per_page' => $perPage,
             ],
         ]);
     }

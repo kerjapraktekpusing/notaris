@@ -16,6 +16,19 @@ import {
 import { useState } from 'react';
 import { ConfirmNoteDialog } from '@/components/notaris/confirm-note-dialog';
 import { CurrencyInput } from '@/components/notaris/currency-input';
+import {
+    DateFilterBar,
+    type DateFilterValues,
+} from '@/components/notaris/date-filter-bar';
+import {
+    FilePreviewDialog,
+    openFilePreview,
+    type FilePreviewPayload,
+} from '@/components/notaris/file-preview-dialog';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { PaymentBadge } from '@/components/notaris/payment-badge';
 import { SearchInput } from '@/components/notaris/search-input';
 import { StatCard } from '@/components/notaris/stat-card';
@@ -62,17 +75,24 @@ export default function PaymentsIndex({
     summary,
     filters,
 }: {
-    payments: PaymentItem[];
+    payments: PaginatedData<PaymentItem>;
     cases: CaseOption[];
     summary: {
         total_kontrak: number;
+        cases_count?: number;
         total_diterima: number;
         total_menunggu: number;
         count_menunggu: number;
         total_belum: number;
         count_belum: number;
     };
-    filters: { status: string };
+    filters: {
+        status: string;
+        tanggal?: string;
+        bulan?: string;
+        tahun?: string;
+        per_page?: number;
+    };
 }) {
     const { auth, notarisConfig } = usePage<{
         auth: Auth;
@@ -80,16 +100,30 @@ export default function PaymentsIndex({
     }>().props;
     const isNotaris = auth?.user?.is_notaris ?? false;
 
+    const paymentList = payments.data;
     const [status, setStatus] = useState(filters.status ?? 'semua');
+    const [tanggal, setTanggal] = useState(filters.tanggal ?? '');
+    const [bulan, setBulan] = useState(filters.bulan ?? '');
+    const [tahun, setTahun] = useState(filters.tahun ?? '');
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
     const [search, setSearch] = useState('');
     const [modalOpen, setModalOpen] = useState(false);
     const [editingPayment, setEditingPayment] = useState<PaymentItem | null>(
         null,
     );
     const [proofTarget, setProofTarget] = useState<PaymentItem | null>(null);
+    const [confirmTarget, setConfirmTarget] = useState<PaymentItem | null>(
+        null,
+    );
+    const [confirming, setConfirming] = useState(false);
+    const [cancelTarget, setCancelTarget] = useState<PaymentItem | null>(null);
+    const [canceling, setCanceling] = useState(false);
     const [deleteTarget, setDeleteTarget] = useState<PaymentItem | null>(null);
     const [deleting, setDeleting] = useState(false);
     const [fileError, setFileError] = useState<string | null>(null);
+    const [previewFile, setPreviewFile] = useState<FilePreviewPayload | null>(
+        null,
+    );
 
     const form = useForm<{
         deed_case_id: string;
@@ -129,14 +163,85 @@ export default function PaymentsIndex({
         bukti: null,
     });
 
+    const visitPayments = (
+        nextStatus: string,
+        nextDate: DateFilterValues,
+        nextPerPage: number,
+        nextPage = 1,
+    ) => {
+        const params: Record<string, string | number> = {};
+        if (nextStatus !== 'semua') params.status = nextStatus;
+        if (nextDate.tanggal) params.tanggal = nextDate.tanggal;
+        if (nextDate.bulan) params.bulan = nextDate.bulan;
+        if (nextDate.tahun) params.tahun = nextDate.tahun;
+        if (nextPerPage !== 25) params.per_page = nextPerPage;
+        if (nextPage > 1) params.page = nextPage;
+
+        router.get(paymentsRoute.index().url, params, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+        });
+    };
+
     const handleFilterStatus = (val: string) => {
         setStatus(val);
-        router.get(
-            paymentsRoute.index().url,
-            val !== 'semua' ? { status: val } : {},
+        visitPayments(val, { tanggal, bulan, tahun }, perPage, 1);
+    };
+
+    const handleDateChange = (next: DateFilterValues) => {
+        setTanggal(next.tanggal);
+        setBulan(next.bulan);
+        setTahun(next.tahun);
+        visitPayments(status, next, perPage, 1);
+    };
+
+    const handleResetFilters = () => {
+        setStatus('semua');
+        setTanggal('');
+        setBulan('');
+        setTahun('');
+        setSearch('');
+        visitPayments('semua', { tanggal: '', bulan: '', tahun: '' }, perPage, 1);
+    };
+
+    const handlePageChange = (page: number) => {
+        visitPayments(status, { tanggal, bulan, tahun }, perPage, page);
+    };
+
+    const handlePerPageChange = (nextPerPage: number) => {
+        setPerPage(nextPerPage);
+        visitPayments(status, { tanggal, bulan, tahun }, nextPerPage, 1);
+    };
+
+    const handleConfirmPayment = () => {
+        if (!confirmTarget) return;
+        setConfirming(true);
+        router.post(
+            paymentsRoute.confirm(confirmTarget.id).url,
+            {},
             {
-                preserveState: true,
-                replace: true,
+                preserveScroll: true,
+                onFinish: () => {
+                    setConfirming(false);
+                    setConfirmTarget(null);
+                },
+            },
+        );
+    };
+
+    const handleCancelConfirmPayment = () => {
+        if (!cancelTarget) return;
+        setCanceling(true);
+        router.post(
+            paymentsRoute.cancelConfirm(cancelTarget.id).url,
+            {},
+            {
+                preserveScroll: true,
+                onFinish: () => {
+                    setCanceling(false);
+                    setCancelTarget(null);
+                },
             },
         );
     };
@@ -271,7 +376,7 @@ export default function PaymentsIndex({
     const handleExport = () => {
         exportCsv(
             'termin-pembayaran',
-            payments.map((p) => ({
+            paymentList.map((p) => ({
                 Invoice: p.no_inv,
                 Berkas: p.deed_case?.nomor ?? '',
                 Klien: p.deed_case?.client?.nama ?? '',
@@ -287,7 +392,7 @@ export default function PaymentsIndex({
 
     const q = search.trim().toLowerCase();
     const filteredPayments = q
-        ? payments.filter((p) => {
+        ? paymentList.filter((p) => {
               const clientName =
                   p.deed_case?.client?.company?.nama ||
                   p.deed_case?.client?.nama ||
@@ -299,7 +404,7 @@ export default function PaymentsIndex({
                   (p.keterangan ?? '').toLowerCase().includes(q)
               );
           })
-        : payments;
+        : paymentList;
 
     const statusOptions = [
         { key: 'semua', label: 'Semua Status' },
@@ -325,32 +430,33 @@ export default function PaymentsIndex({
             )}
             {p.bukti_path && (
                 <Button
-                    asChild
+                    type="button"
                     size="sm"
                     variant="outline"
                     className="size-8 p-0"
                     title="Lihat Bukti Pembayaran"
                     aria-label={`Lihat bukti pembayaran ${p.no_inv}`}
+                    onClick={() =>
+                        openFilePreview(
+                            {
+                                title: `Bukti ${p.no_inv}`,
+                                url: paymentsRoute.proof(p.id).url,
+                                downloadUrl: paymentsRoute.proof(p.id, {
+                                    query: { download: 1 },
+                                }).url,
+                                mime: p.bukti_mime ?? null,
+                            },
+                            setPreviewFile,
+                        )
+                    }
                 >
-                    <a
-                        href={paymentsRoute.proof(p.id).url}
-                        target="_blank"
-                        rel="noreferrer"
-                    >
-                        <Eye className="size-3.5" aria-hidden="true" />
-                    </a>
+                    <Eye className="size-3.5" aria-hidden="true" />
                 </Button>
             )}
             {isNotaris && p.status === 'menunggu' && (
                 <Button
                     size="sm"
-                    onClick={() =>
-                        router.post(
-                            paymentsRoute.confirm(p.id).url,
-                            {},
-                            { preserveScroll: true },
-                        )
-                    }
+                    onClick={() => setConfirmTarget(p)}
                 >
                     <Check className="mr-1 size-3.5" aria-hidden="true" /> ACC
                 </Button>
@@ -360,13 +466,7 @@ export default function PaymentsIndex({
                     size="sm"
                     variant="outline"
                     className="size-8 p-0"
-                    onClick={() =>
-                        router.post(
-                            paymentsRoute.cancelConfirm(p.id).url,
-                            {},
-                            { preserveScroll: true },
-                        )
-                    }
+                    onClick={() => setCancelTarget(p)}
                     title="Batalkan ACC"
                     aria-label={`Batalkan ACC pembayaran ${p.no_inv}`}
                 >
@@ -395,7 +495,9 @@ export default function PaymentsIndex({
             >
                 <Printer className="size-3.5" aria-hidden="true" />
             </Button>
-            {isNotaris && (
+            {(isNotaris ||
+                p.status === 'belum' ||
+                p.status === 'ditolak') && (
                 <Button
                     size="sm"
                     variant="outline"
@@ -437,7 +539,7 @@ export default function PaymentsIndex({
                                 variant="outline"
                                 size="sm"
                                 onClick={handleExport}
-                                disabled={payments.length === 0}
+                                disabled={paymentList.length === 0}
                             >
                                 <Download className="mr-1.5 size-4" /> Ekspor
                                 CSV
@@ -457,64 +559,94 @@ export default function PaymentsIndex({
                     <StatCard
                         label="Total Nilai Kontrak"
                         value={formatRupiah(summary.total_kontrak)}
-                        note={`${cases.length} berkas`}
-                        valueClassName="text-xl"
+                        note={`${summary.cases_count ?? cases.length} berkas`}
+                        valueClassName="text-lg xl:text-xl"
                         icon={<Wallet className="size-4" />}
+                        active={status === 'semua'}
+                        onClick={() => handleFilterStatus('semua')}
                     />
                     <StatCard
                         label="Dana Diterima (ACC)"
                         value={formatRupiah(summary.total_diterima)}
                         note="terkonfirmasi Notaris"
-                        valueClassName="text-xl text-emerald-600 dark:text-emerald-400"
+                        valueClassName="text-lg xl:text-xl text-emerald-600 dark:text-emerald-400"
                         icon={<CheckCircle2 className="size-4" />}
+                        active={status === 'lunas'}
+                        onClick={() => handleFilterStatus('lunas')}
                     />
                     <StatCard
                         label="Menunggu ACC Notaris"
                         value={formatRupiah(summary.total_menunggu)}
                         note={`${summary.count_menunggu} termin`}
-                        valueClassName="text-xl text-amber-600 dark:text-amber-400"
+                        valueClassName="text-lg xl:text-xl text-amber-600 dark:text-amber-400"
                         icon={<Clock className="size-4" />}
+                        active={status === 'menunggu'}
+                        onClick={() => handleFilterStatus('menunggu')}
                     />
                     <StatCard
                         label="Belum Dibayar"
                         value={formatRupiah(summary.total_belum)}
                         note={`${summary.count_belum} termin`}
-                        valueClassName="text-xl"
+                        valueClassName="text-lg xl:text-xl"
                         icon={<Receipt className="size-4" />}
+                        active={status === 'belum'}
+                        onClick={() => handleFilterStatus('belum')}
                     />
                 </div>
 
-                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        {statusOptions.map((opt) => (
-                            <Button
-                                key={opt.key}
-                                type="button"
-                                size="sm"
-                                variant={
-                                    status === opt.key ? 'default' : 'ghost'
-                                }
-                                onClick={() => handleFilterStatus(opt.key)}
+                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3.5 shadow-xs">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {statusOptions.map((opt) => (
+                                <Button
+                                    key={opt.key}
+                                    type="button"
+                                    size="sm"
+                                    variant={
+                                        status === opt.key ? 'default' : 'ghost'
+                                    }
+                                    onClick={() => handleFilterStatus(opt.key)}
+                                >
+                                    {opt.label}
+                                </Button>
+                            ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <SearchInput
+                                value={search}
+                                onChange={setSearch}
+                                placeholder="Cari invoice, berkas, atau klien…"
+                                ariaLabel="Cari invoice, nomor berkas, atau nama klien"
+                                className="flex-1 sm:w-64 lg:flex-none"
+                            />
+                            <Badge
+                                variant="secondary"
+                                className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
                             >
-                                {opt.label}
-                            </Button>
-                        ))}
+                                {filteredPayments.length} termin
+                            </Badge>
+                        </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                        <SearchInput
-                            value={search}
-                            onChange={setSearch}
-                            placeholder="Cari invoice, berkas, atau klien…"
-                            ariaLabel="Cari invoice, nomor berkas, atau nama klien"
-                            className="flex-1 sm:w-64 lg:flex-none"
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+                        <span className="text-xs font-medium text-muted-foreground">
+                            Periode:
+                        </span>
+                        <DateFilterBar
+                            tanggal={tanggal}
+                            bulan={bulan}
+                            tahun={tahun}
+                            onChange={handleDateChange}
+                            onReset={handleResetFilters}
+                            showReset={
+                                status !== 'semua' ||
+                                search !== '' ||
+                                tanggal !== '' ||
+                                bulan !== '' ||
+                                tahun !== ''
+                            }
                         />
-                        <Badge
-                            variant="secondary"
-                            className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
-                        >
-                            {filteredPayments.length} termin
-                        </Badge>
                     </div>
                 </div>
 
@@ -690,6 +822,15 @@ export default function PaymentsIndex({
                                         ))}
                                     </tbody>
                                 </table>
+                            </div>
+                            <div className="border-t border-amber-500/15 bg-amber-500/[0.03] px-4 py-3">
+                                <PaginationBar
+                                    data={payments}
+                                    perPage={perPage}
+                                    onPageChange={handlePageChange}
+                                    onPerPageChange={handlePerPageChange}
+                                    itemLabel="termin pembayaran"
+                                />
                             </div>
                         </>
                     )}
@@ -989,6 +1130,37 @@ export default function PaymentsIndex({
             </Dialog>
 
             <ConfirmNoteDialog
+                open={confirmTarget !== null}
+                onOpenChange={(open) => !open && setConfirmTarget(null)}
+                title="Konfirmasi ACC Pembayaran"
+                description={
+                    confirmTarget
+                        ? `Yakin ingin menyetujui (ACC) pembayaran ${confirmTarget.no_inv} senilai ${formatRupiah(confirmTarget.jumlah)}?`
+                        : ''
+                }
+                confirmLabel="Ya, ACC Pembayaran"
+                showNote={false}
+                processing={confirming}
+                onConfirm={handleConfirmPayment}
+            />
+
+            <ConfirmNoteDialog
+                open={cancelTarget !== null}
+                onOpenChange={(open) => !open && setCancelTarget(null)}
+                title="Batalkan ACC Pembayaran"
+                description={
+                    cancelTarget
+                        ? `Yakin ingin membatalkan status ACC Lunas untuk ${cancelTarget.no_inv} senilai ${formatRupiah(cancelTarget.jumlah)}?`
+                        : ''
+                }
+                confirmLabel="Ya, Batalkan ACC"
+                confirmVariant="destructive"
+                showNote={false}
+                processing={canceling}
+                onConfirm={handleCancelConfirmPayment}
+            />
+
+            <ConfirmNoteDialog
                 open={deleteTarget !== null}
                 onOpenChange={(open) => !open && setDeleteTarget(null)}
                 title="Hapus Termin Pembayaran"
@@ -998,6 +1170,11 @@ export default function PaymentsIndex({
                 showNote={false}
                 processing={deleting}
                 onConfirm={handleDelete}
+            />
+
+            <FilePreviewDialog
+                file={previewFile}
+                onClose={() => setPreviewFile(null)}
             />
         </AppLayout>
     );

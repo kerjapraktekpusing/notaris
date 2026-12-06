@@ -12,6 +12,7 @@ use App\Services\DeedWorkflowService;
 use App\Services\FileStorageService;
 use App\Services\NotarisStatsService;
 use App\Support\DatabaseSearch;
+use App\Support\ListQuery;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -36,6 +37,7 @@ class ClientController extends Controller
         if (! in_array($status, ['proses', 'selesai'], true)) {
             $status = 'proses';
         }
+        $perPage = ListQuery::perPage($request);
 
         $clients = Client::query()
             ->select(['id', 'kode', 'jenis', 'nama', 'nik', 'telepon', 'email', 'created_at'])
@@ -66,8 +68,9 @@ class ClientController extends Controller
                 }
             })
             ->latest()
-            ->get()
-            ->map(function (Client $client) {
+            ->paginate($perPage)
+            ->withQueryString()
+            ->through(function (Client $client) {
                 $activeCases = $client->deedCases
                     ->where('is_completed', false)
                     ->values()
@@ -101,6 +104,7 @@ class ClientController extends Controller
             'filters' => [
                 'search' => $search,
                 'status' => $status,
+                'per_page' => $perPage,
             ],
         ]);
     }
@@ -109,7 +113,6 @@ class ClientController extends Controller
     {
         return Inertia::render('clients/form', [
             'client' => null,
-            'suggestedKode' => $this->codeGenerator->nextClientCode(),
         ]);
     }
 
@@ -118,10 +121,7 @@ class ClientController extends Controller
         $validated = $request->sections();
 
         [$client, $deedCase] = DB::transaction(function () use ($validated, $request): array {
-            $requestedKode = trim((string) ($validated['client']['kode'] ?? ''));
-            $kode = ($requestedKode !== '' && ! Client::where('kode', $requestedKode)->exists())
-                ? $requestedKode
-                : $this->codeGenerator->nextClientCode();
+            $kode = trim((string) $validated['client']['kode']);
 
             $client = Client::create([
                 ...$validated['client'],

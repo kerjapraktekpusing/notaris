@@ -15,6 +15,19 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import InputError from '@/components/input-error';
+import {
+    DateFilterBar,
+    type DateFilterValues,
+} from '@/components/notaris/date-filter-bar';
+import {
+    FilePreviewDialog,
+    openFilePreview,
+    type FilePreviewPayload,
+} from '@/components/notaris/file-preview-dialog';
+import {
+    PaginationBar,
+    type PaginatedData,
+} from '@/components/notaris/pagination-bar';
 import { SearchInput } from '@/components/notaris/search-input';
 import { StatCard } from '@/components/notaris/stat-card';
 import { Badge } from '@/components/ui/badge';
@@ -81,25 +94,46 @@ type ArchiveFolder = {
 
 export default function ArchivesIndex({
     folders,
+    summary,
     filters,
 }: {
-    folders: ArchiveFolder[];
-    filters: { search: string };
+    folders: PaginatedData<ArchiveFolder>;
+    summary?: {
+        total_folders: number;
+        completed_cases: number;
+        total_docs: number;
+        bast_count: number;
+    };
+    filters: {
+        search: string;
+        tanggal?: string;
+        bulan?: string;
+        tahun?: string;
+        per_page?: number;
+    };
 }) {
     const { auth, notarisConfig } = usePage<{
         auth: Auth;
         notarisConfig: NotarisConfig;
     }>().props;
 
+    const folderList = folders.data;
     const [search, setSearch] = useState(filters.search ?? '');
+    const [tanggal, setTanggal] = useState(filters.tanggal ?? '');
+    const [bulan, setBulan] = useState(filters.bulan ?? '');
+    const [tahun, setTahun] = useState(filters.tahun ?? '');
+    const [perPage, setPerPage] = useState<number>(filters.per_page ?? 25);
     const [folderFilter, setFolderFilter] = useState<
-        'semua' | 'selesai' | 'proses'
+        'semua' | 'selesai' | 'proses' | 'bast'
     >('semua');
     const [openIds, setOpenIds] = useState<Record<number, boolean>>({});
     const [bastTarget, setBastTarget] = useState<{
         folder: ArchiveFolder;
         deedCase: ArchiveFolder['cases'][number];
     } | null>(null);
+    const [previewFile, setPreviewFile] = useState<FilePreviewPayload | null>(
+        null,
+    );
 
     const bastForm = useForm<{
         file: File | null;
@@ -194,16 +228,59 @@ export default function ArchivesIndex({
         setOpenIds((prev) => ({ ...prev, [id]: !prev[id] }));
     };
 
-    const debouncedSearch = useDebouncedCallback((val: string) => {
-        router.get(archivesRoute.index().url, val ? { search: val } : {}, {
+    const visitArchives = (
+        nextSearch: string,
+        nextDate: DateFilterValues,
+        nextPerPage: number,
+        nextPage = 1,
+    ) => {
+        const params: Record<string, string | number> = {};
+        if (nextSearch.trim() !== '') params.search = nextSearch.trim();
+        if (nextDate.tanggal) params.tanggal = nextDate.tanggal;
+        if (nextDate.bulan) params.bulan = nextDate.bulan;
+        if (nextDate.tahun) params.tahun = nextDate.tahun;
+        if (nextPerPage !== 25) params.per_page = nextPerPage;
+        if (nextPage > 1) params.page = nextPage;
+
+        router.get(archivesRoute.index().url, params, {
             preserveState: true,
+            preserveScroll: true,
             replace: true,
         });
+    };
+
+    const debouncedSearch = useDebouncedCallback((val: string) => {
+        visitArchives(val, { tanggal, bulan, tahun }, perPage, 1);
     }, 300);
 
     const handleSearch = (val: string) => {
         setSearch(val);
         debouncedSearch(val);
+    };
+
+    const handleDateChange = (next: DateFilterValues) => {
+        setTanggal(next.tanggal);
+        setBulan(next.bulan);
+        setTahun(next.tahun);
+        visitArchives(search, next, perPage, 1);
+    };
+
+    const handleResetFilters = () => {
+        setSearch('');
+        setTanggal('');
+        setBulan('');
+        setTahun('');
+        setFolderFilter('semua');
+        visitArchives('', { tanggal: '', bulan: '', tahun: '' }, perPage, 1);
+    };
+
+    const handlePageChange = (page: number) => {
+        visitArchives(search, { tanggal, bulan, tahun }, perPage, page);
+    };
+
+    const handlePerPageChange = (nextPerPage: number) => {
+        setPerPage(nextPerPage);
+        visitArchives(search, { tanggal, bulan, tahun }, nextPerPage, 1);
     };
 
     const handlePrintClient = (f: ArchiveFolder) => {
@@ -311,7 +388,7 @@ export default function ArchivesIndex({
     };
 
     const handlePrintBook = () => {
-        const rows = folders.flatMap((f) =>
+        const rows = folderList.flatMap((f) =>
             f.documents.map(
                 (d) => `<tr>
                     <td>${escapeHtml(f.kode)}</td>
@@ -332,7 +409,7 @@ export default function ArchivesIndex({
     };
 
     const handleExportCsv = () => {
-        const rows = folders.flatMap((f) =>
+        const rows = folderList.flatMap((f) =>
             f.documents.map((d) => ({
                 KodeKlien: f.kode,
                 Klien: f.company_name || f.nama,
@@ -346,18 +423,21 @@ export default function ArchivesIndex({
         exportCsv('daftar-arsip', rows);
     };
 
-    const totalDocs = folders.reduce((s, f) => s + f.documents.length, 0);
-    const completedCasesCount = folders.reduce(
+    const totalDocs = folderList.reduce((s, f) => s + f.documents.length, 0);
+    const completedCasesCount = folderList.reduce(
         (s, f) => s + f.cases.filter((c) => c.is_completed).length,
         0,
     );
-    const bastCount = folders.reduce(
+    const bastCount = folderList.reduce(
         (s, f) => s + f.cases.filter((c) => Boolean(c.bast_document)).length,
         0,
     );
 
-    const visibleFolders = folders.filter((f) => {
+    const visibleFolders = folderList.filter((f) => {
         if (folderFilter === 'semua') return true;
+        if (folderFilter === 'bast') {
+            return f.cases.some((c) => Boolean(c.bast_document));
+        }
         const hasCompleted = f.cases.some((c) => c.is_completed);
         const allCompleted =
             f.cases.length > 0 && f.cases.every((c) => c.is_completed);
@@ -397,7 +477,7 @@ export default function ArchivesIndex({
                                 </h1>
                                 <p className="text-sm text-muted-foreground">
                                     Arsip terstruktur per folder klien (
-                                    {folders.length} folder • {totalDocs}{' '}
+                                    {folders.total} folder • {totalDocs}{' '}
                                     dokumen).
                                 </p>
                             </div>
@@ -428,81 +508,113 @@ export default function ArchivesIndex({
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <StatCard
                         label="Total Folder Klien"
-                        value={folders.length}
-                        valueClassName="text-amber-600 dark:text-amber-400"
+                        value={summary?.total_folders ?? folders.total}
+                        valueClassName="text-lg xl:text-xl text-amber-600 dark:text-amber-400"
                         icon={<Folder className="size-4" />}
+                        active={folderFilter === 'semua'}
+                        onClick={() => setFolderFilter('semua')}
                     />
                     <StatCard
                         label="Berkas Akta Selesai"
-                        value={completedCasesCount}
+                        value={summary?.completed_cases ?? completedCasesCount}
                         note="siap cetak BAST"
-                        valueClassName="text-emerald-600 dark:text-emerald-400"
+                        valueClassName="text-lg xl:text-xl text-emerald-600 dark:text-emerald-400"
                         icon={<CheckCircle2 className="size-4" />}
+                        active={folderFilter === 'selesai'}
+                        onClick={() => setFolderFilter('selesai')}
                     />
                     <StatCard
                         label="Dokumen Terarsip"
-                        value={totalDocs}
+                        value={summary?.total_docs ?? totalDocs}
+                        valueClassName="text-lg xl:text-xl"
                         icon={<FileText className="size-4" />}
+                        href={documentsRoute.index()}
                     />
                     <StatCard
                         label="BAST Tersimpan"
-                        value={bastCount}
+                        value={summary?.bast_count ?? bastCount}
                         note="bertanda tangan"
+                        valueClassName="text-lg xl:text-xl"
                         icon={<FileCheck2 className="size-4" />}
+                        active={folderFilter === 'bast'}
+                        onClick={() => setFolderFilter('bast')}
                     />
                 </div>
 
-                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3 shadow-xs lg:flex-row lg:items-center lg:justify-between">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                        {[
-                            { key: 'semua', label: 'Semua Folder' },
-                            { key: 'selesai', label: 'Ada Akta Selesai' },
-                            { key: 'proses', label: 'Masih Proses' },
-                        ].map((opt) => (
-                            <Button
-                                key={opt.key}
-                                type="button"
-                                size="sm"
-                                variant={
-                                    folderFilter === opt.key
-                                        ? 'default'
-                                        : 'ghost'
-                                }
-                                onClick={() =>
-                                    setFolderFilter(
-                                        opt.key as typeof folderFilter,
-                                    )
-                                }
+                <div className="flex flex-col gap-3 rounded-2xl border border-amber-500/20 bg-card/90 p-3.5 shadow-xs">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            {[
+                                { key: 'semua', label: 'Semua Folder' },
+                                { key: 'selesai', label: 'Ada Akta Selesai' },
+                                { key: 'proses', label: 'Masih Proses' },
+                                { key: 'bast', label: 'Ada BAST' },
+                            ].map((opt) => (
+                                <Button
+                                    key={opt.key}
+                                    type="button"
+                                    size="sm"
+                                    variant={
+                                        folderFilter === opt.key
+                                            ? 'default'
+                                            : 'ghost'
+                                    }
+                                    onClick={() =>
+                                        setFolderFilter(
+                                            opt.key as typeof folderFilter,
+                                        )
+                                    }
+                                >
+                                    {opt.label}
+                                </Button>
+                            ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                            <SearchInput
+                                value={search}
+                                onChange={handleSearch}
+                                placeholder="Cari kode / nama klien…"
+                                ariaLabel="Cari folder arsip klien"
+                                className="flex-1 sm:w-64 lg:flex-none"
+                            />
+                            {visibleFolders.length > 0 && (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={handleToggleAll}
+                                >
+                                    {anyOpen ? 'Tutup Semua' : 'Buka Semua'}
+                                </Button>
+                            )}
+                            <Badge
+                                variant="secondary"
+                                className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
                             >
-                                {opt.label}
-                            </Button>
-                        ))}
+                                {visibleFolders.length} folder
+                            </Badge>
+                        </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                        <SearchInput
-                            value={search}
-                            onChange={handleSearch}
-                            placeholder="Cari kode / nama klien…"
-                            ariaLabel="Cari folder arsip klien"
-                            className="flex-1 sm:w-64 lg:flex-none"
+                    <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
+                        <span className="text-xs font-medium text-muted-foreground">
+                            Periode:
+                        </span>
+                        <DateFilterBar
+                            tanggal={tanggal}
+                            bulan={bulan}
+                            tahun={tahun}
+                            onChange={handleDateChange}
+                            onReset={handleResetFilters}
+                            showReset={
+                                search !== '' ||
+                                tanggal !== '' ||
+                                bulan !== '' ||
+                                tahun !== '' ||
+                                folderFilter !== 'semua'
+                            }
                         />
-                        {visibleFolders.length > 0 && (
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={handleToggleAll}
-                            >
-                                {anyOpen ? 'Tutup Semua' : 'Buka Semua'}
-                            </Button>
-                        )}
-                        <Badge
-                            variant="secondary"
-                            className="border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-amber-800 dark:text-amber-300"
-                        >
-                            {visibleFolders.length} folder
-                        </Badge>
                     </div>
                 </div>
 
@@ -716,26 +828,48 @@ export default function ArchivesIndex({
                                                                             .bast_document
                                                                             ?.file_path && (
                                                                             <Button
-                                                                                asChild
+                                                                                type="button"
                                                                                 size="sm"
                                                                                 variant="outline"
+                                                                                onClick={() =>
+                                                                                    openFilePreview(
+                                                                                        {
+                                                                                            title:
+                                                                                                c
+                                                                                                    .bast_document!
+                                                                                                    .nama ||
+                                                                                                `BAST ${c.nomor}`,
+                                                                                            url: documentsRoute.download(
+                                                                                                c
+                                                                                                    .bast_document!
+                                                                                                    .id,
+                                                                                            )
+                                                                                                .url,
+                                                                                            downloadUrl:
+                                                                                                documentsRoute.download(
+                                                                                                    c
+                                                                                                        .bast_document!
+                                                                                                        .id,
+                                                                                                    {
+                                                                                                        query: {
+                                                                                                            download: 1,
+                                                                                                        },
+                                                                                                    },
+                                                                                                )
+                                                                                                    .url,
+                                                                                            mime:
+                                                                                                c
+                                                                                                    .bast_document!
+                                                                                                    .mime_type ??
+                                                                                                null,
+                                                                                        },
+                                                                                        setPreviewFile,
+                                                                                    )
+                                                                                }
                                                                             >
-                                                                                <a
-                                                                                    href={
-                                                                                        documentsRoute.download(
-                                                                                            c
-                                                                                                .bast_document
-                                                                                                .id,
-                                                                                        )
-                                                                                            .url
-                                                                                    }
-                                                                                    target="_blank"
-                                                                                    rel="noreferrer"
-                                                                                >
-                                                                                    <Eye className="mr-1.5 size-3.5" />{' '}
-                                                                                    Lihat
-                                                                                    BAST
-                                                                                </a>
+                                                                                <Eye className="mr-1.5 size-3.5" />{' '}
+                                                                                Lihat
+                                                                                BAST
                                                                             </Button>
                                                                         )}
                                                                     </>
@@ -821,23 +955,37 @@ export default function ArchivesIndex({
                                                                         </Badge>
                                                                         {d.file_path && (
                                                                             <Button
-                                                                                asChild
+                                                                                type="button"
                                                                                 size="sm"
                                                                                 variant="outline"
+                                                                                onClick={() =>
+                                                                                    openFilePreview(
+                                                                                        {
+                                                                                            title: d.nama,
+                                                                                            url: documentsRoute.download(
+                                                                                                d.id,
+                                                                                            )
+                                                                                                .url,
+                                                                                            downloadUrl:
+                                                                                                documentsRoute.download(
+                                                                                                    d.id,
+                                                                                                    {
+                                                                                                        query: {
+                                                                                                            download: 1,
+                                                                                                        },
+                                                                                                    },
+                                                                                                )
+                                                                                                    .url,
+                                                                                            mime:
+                                                                                                d.mime_type ??
+                                                                                                null,
+                                                                                        },
+                                                                                        setPreviewFile,
+                                                                                    )
+                                                                                }
                                                                             >
-                                                                                <a
-                                                                                    href={
-                                                                                        documentsRoute.download(
-                                                                                            d.id,
-                                                                                        )
-                                                                                            .url
-                                                                                    }
-                                                                                    target="_blank"
-                                                                                    rel="noreferrer"
-                                                                                >
-                                                                                    <Eye className="mr-1.5 size-3.5" />{' '}
-                                                                                    Lihat
-                                                                                </a>
+                                                                                <Eye className="mr-1.5 size-3.5" />{' '}
+                                                                                Lihat
                                                                             </Button>
                                                                         )}
                                                                     </div>
@@ -854,6 +1002,14 @@ export default function ArchivesIndex({
                         })
                     )}
                 </div>
+
+                <PaginationBar
+                    data={folders}
+                    perPage={perPage}
+                    onPageChange={handlePageChange}
+                    onPerPageChange={handlePerPageChange}
+                    itemLabel="folder arsip"
+                />
             </div>
 
             <Dialog
@@ -953,6 +1109,12 @@ export default function ArchivesIndex({
                     </form>
                 </DialogContent>
             </Dialog>
+
+            <FilePreviewDialog
+                file={previewFile}
+                description="Pratinjau dokumen arsip."
+                onClose={() => setPreviewFile(null)}
+            />
         </AppLayout>
     );
 }
